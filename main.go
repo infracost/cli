@@ -32,6 +32,7 @@ import (
 var runTrackedCommands = map[string]bool{
 	"scan":    true,
 	"price":   true,
+	"check":   true,
 	"inspect": true,
 }
 
@@ -257,6 +258,7 @@ func run() (exitCode int) {
 	addCmd(cmds.DiffCmd(cfg), "analyze")
 	addCmd(cmds.Inspect(cfg), "analyze")
 	addCmd(cmds.PriceCmd(cfg), "analyze")
+	addCmd(cmds.CheckCmd(cfg), "analyze")
 
 	addCmd(cmds.PoliciesCmd(cfg), "workspace")
 	addCmd(cmds.BudgetsCmd(cfg), "workspace")
