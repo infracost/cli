@@ -5,20 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"time"
 
-	"github.com/infracost/cli/internal/api"
-	"github.com/infracost/cli/internal/api/dashboard"
-	"github.com/infracost/cli/internal/api/events"
 	"github.com/infracost/cli/internal/cache"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/format"
 	"github.com/infracost/cli/internal/inspect"
-	"github.com/infracost/cli/internal/scanner"
 	"github.com/infracost/cli/internal/ui"
-	"github.com/infracost/cli/internal/vcs"
-	"github.com/infracost/cli/pkg/logging"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 )
@@ -58,81 +50,11 @@ func Price(ctx context.Context, cfg *config.Config, source oauth2.TokenSource, s
 	if in.IaC == "" {
 		return nil, fmt.Errorf("no IaC content provided")
 	}
-
-	dir, err := os.MkdirTemp("", "infracost-price-*")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temporary directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	tmpFile := filepath.Join(dir, "main.tf")
-	if err := os.WriteFile(tmpFile, []byte(in.IaC), 0o600); err != nil {
-		return nil, fmt.Errorf("failed to write IaC to temporary file: %w", err)
-	}
-
-	repositoryURL := vcs.GetRemoteURL(dir)
-	branchName := vcs.GetCurrentBranch(dir)
-
-	// Self-hosted pricing mode prices without Infracost Cloud: run parameters
-	// stay zero-valued, so no policies or usage defaults apply.
-	var runParameters dashboard.RunParameters
-	if cfg.SelfHostedPricing() {
-		if err := cfg.ValidateSelfHostedPricing(); err != nil {
-			return nil, err
-		}
-		logging.Infof("INFRACOST_CLI_PRICING_API_KEY is set: pricing against the self-hosted pricing API only; Infracost Cloud features are disabled")
-	} else {
-		client := cfg.Dashboard.Client(api.Client(ctx, source, cfg.OrgID))
-		var rpErr error
-		runParameters, rpErr = client.RunParameters(ctx, repositoryURL, branchName)
-		if rpErr != nil {
-			return nil, fmt.Errorf("failed to retrieve run parameters: %w", rpErr)
-		}
-		if cfg.Org == "" {
-			cfg.OrgID = runParameters.OrganizationID
-		}
-	}
-
-	events.RegisterMetadata("orgId", cfg.OrgID)
-	events.RegisterMetadata("repoId", repositoryURL)
-	events.RegisterMetadata("branchId", branchName)
-
-	s := &scanner.Scanner{
-		Plugins:         &cfg.Plugins,
-		Logging:         cfg.Logging,
-		Dashboard:       cfg.Dashboard,
-		Currency:        in.Currency,
-		PricingEndpoint: cfg.PricingEndpoint,
-		CostdevEndpoint: cfg.CostdevEndpoint,
-		PricingAPIKey:   cfg.PricingAPIKey,
-		FetchAuth:       scanner.SSHFetchAuthFromValue(cfg.SSHKeyFile),
-	}
-	startTime := time.Now()
-	result, err := s.Scan(ctx, runParameters, dir, branchName, source, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to scan target: %w", err)
-	}
-	runSeconds := time.Since(startTime).Seconds()
-
-	output := format.ToOutput(result)
-
-	tracker := cfg.Events.Tracker(api.Client(ctx, source, cfg.OrgID))
-
-	// Diff against the previous cached result to detect fixed policy violations.
-	if prev, err := store.Latest(true); err != nil {
-		logging.Infof("could not load previous run data: %v", err)
-	} else {
-		logging.Infof("found previous run data in cache")
-		output.TrackDiff(ctx, tracker, prev)
-	}
-
-	if err := store.Write(dir, &output); err != nil {
-		logging.Warn("failed to cache results: " + err.Error())
-	}
-
-	output.TrackRun(ctx, tracker, runSeconds, outputFormat, nil)
-
-	return &output, nil
+	return scanSnippet(ctx, cfg, source, store, snippetScan{
+		Files:        map[string]string{"main.tf": in.IaC},
+		Currency:     in.Currency,
+		OutputFormat: outputFormat,
+	})
 }
 
 // PriceCmd builds the cobra command. Reads IaC from stdin into PriceInput,
