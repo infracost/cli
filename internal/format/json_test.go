@@ -9,6 +9,7 @@ import (
 	"github.com/infracost/go-proto/pkg/event"
 	"github.com/infracost/go-proto/pkg/rat"
 	"github.com/infracost/proto/gen/go/infracost/parser"
+	"github.com/infracost/proto/gen/go/infracost/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -61,6 +62,49 @@ func TestToOutput_NoBudgets(t *testing.T) {
 
 	output := ToOutput(result)
 	assert.Empty(t, output.BudgetResults)
+}
+
+// The PR check settings and where a failing resource is defined are carried
+// through, so `check` can say which issues would block and on what line.
+func TestToOutput_PolicyPRCheckSettingsAndLines(t *testing.T) {
+	result := &Result{
+		Config: &repoconfig.Config{Currency: "USD"},
+		Projects: []*ProjectResult{{
+			Config: &repoconfig.Project{Name: "main"},
+			FinopsResults: []*provider.FinopsPolicyResult{{
+				PolicyId:                    "p-1",
+				BlockPullRequest:            true,
+				IncludeInPullRequestComment: true,
+				FailingResources: []*provider.FinopsPolicyFailingResource{{
+					CauseAddress: `model_call["main.py"]["run"]["messages.create"][0]`,
+					Path:         "main.py",
+					StartLine:    7,
+				}},
+			}},
+			TagPolicyResults: []event.TaggingPolicyResult{{
+				TagPolicyID: "t-1",
+				PRComment:   true,
+				FailingResources: []event.TagPolicyResultResource{{
+					Address: "aws_instance.web", Path: "main.tf", Line: 5,
+				}},
+			}},
+		}},
+	}
+
+	output := ToOutput(result)
+	require.Len(t, output.Projects, 1)
+	p := output.Projects[0]
+
+	require.Len(t, p.FinopsResults, 1)
+	assert.True(t, p.FinopsResults[0].BlockPullRequest)
+	assert.True(t, p.FinopsResults[0].IncludeInPullRequestComment)
+	require.Len(t, p.FinopsResults[0].FailingResources, 1)
+	assert.Equal(t, "main.py", p.FinopsResults[0].FailingResources[0].Path)
+	assert.Equal(t, 7, p.FinopsResults[0].FailingResources[0].Line)
+
+	require.Len(t, p.TaggingResults, 1)
+	assert.False(t, p.TaggingResults[0].BlockPullRequest)
+	assert.True(t, p.TaggingResults[0].IncludeInPullRequestComment)
 }
 
 func TestComputeSummary(t *testing.T) {

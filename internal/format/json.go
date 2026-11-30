@@ -127,11 +127,19 @@ type FinopsOutput struct {
 	PolicySlug       string                        `json:"policy_slug"`
 	PolicyMessage    string                        `json:"policy_message"`
 	FailingResources []FinopsFailingResourceOutput `json:"failing_resources"`
+	// BlockPullRequest and IncludeInPullRequestComment are the policy's PR
+	// check settings: its failures block the PR check when both are set.
+	BlockPullRequest            bool `json:"block_pull_request,omitempty"`
+	IncludeInPullRequestComment bool `json:"include_in_pull_request_comment,omitempty"`
 }
 
 type FinopsFailingResourceOutput struct {
 	Name   string              `json:"name"`
 	Issues []FinopsIssueOutput `json:"issues"`
+	// Path and Line are where the resource is defined, relative to the
+	// scanned directory.
+	Path string `json:"path,omitempty"`
+	Line int    `json:"line,omitempty"`
 }
 
 type FinopsIssueOutput struct {
@@ -156,6 +164,10 @@ type TaggingOutput struct {
 	// them on every failing-resource invalid-tag entry.
 	TagSchema        []TagSchemaEntry               `json:"tag_schema,omitempty"`
 	FailingResources []FailingTaggingResourceOutput `json:"failing_resources"`
+	// BlockPullRequest and IncludeInPullRequestComment are the policy's PR
+	// check settings: its failures block the PR check when both are set.
+	BlockPullRequest            bool `json:"block_pull_request,omitempty"`
+	IncludeInPullRequestComment bool `json:"include_in_pull_request_comment,omitempty"`
 }
 
 // TagSchemaEntry is the canonical, schema-level description of a single tag
@@ -380,6 +392,8 @@ func convertProjectResult(pr *ProjectResult) ProjectOutput {
 			failingResources = append(failingResources, FinopsFailingResourceOutput{
 				Name:   fr.CauseAddress,
 				Issues: issues,
+				Path:   fr.Path,
+				Line:   int(fr.StartLine),
 			})
 		}
 		finopsResults = append(finopsResults, FinopsOutput{
@@ -388,6 +402,9 @@ func convertProjectResult(pr *ProjectResult) ProjectOutput {
 			PolicySlug:       r.PolicySlug,
 			PolicyMessage:    r.PolicyMessage,
 			FailingResources: failingResources,
+
+			BlockPullRequest:            r.BlockPullRequest,
+			IncludeInPullRequestComment: r.IncludeInPullRequestComment,
 		})
 	}
 
@@ -621,6 +638,9 @@ func convertTaggingResult(tr event.TaggingPolicyResult) TaggingOutput {
 		Message:          tr.Message,
 		TagSchema:        buildTagSchema(tr.FailingResources),
 		FailingResources: failingResources,
+
+		BlockPullRequest:            tr.BlockPR,
+		IncludeInPullRequestComment: tr.PRComment,
 	}
 }
 
