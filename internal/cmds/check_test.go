@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"io"
 	"net/http"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/mod/modfile"
 	"golang.org/x/oauth2"
 )
 
@@ -174,28 +172,32 @@ func TestCheck_Errors(t *testing.T) {
 		wantErr       string
 	}{
 		"empty snippet": {
-			in:      CheckInput{Language: "python"},
+			in:      CheckInput{Filename: "app.py"},
 			wantErr: "no snippet provided",
 		},
-		"unsupported language": {
-			in:      CheckInput{Snippet: "puts 1", Language: "ruby"},
-			wantErr: `unsupported language "ruby": use one of go, java, javascript, python, terraform, typescript`,
+		"no filename": {
+			in:      CheckInput{Snippet: "resource {}"},
+			wantErr: "no filename provided: give the name the file would have in the repository, such as main.tf",
+		},
+		"filename with a directory": {
+			in:      CheckInput{Snippet: "resource {}", Filename: "../main.tf"},
+			wantErr: `invalid filename "../main.tf"`,
 		},
 		"self-hosted pricing": {
-			in:         CheckInput{Snippet: "resource {}", Language: "terraform"},
+			in:         CheckInput{Snippet: "resource {}", Filename: "main.tf"},
 			selfHosted: true,
 			wantErr:    "check needs Infracost Cloud",
 		},
 		"code with the AI plugin off": {
-			in:            CheckInput{Snippet: "import openai", Language: "python"},
+			in:            CheckInput{Snippet: "import openai", Filename: "app.py"},
 			runParameters: aiOff,
-			wantErr:       "AI policies aren't enabled for this organization, so there is nothing to check python code against",
+			wantErr:       "app.py is application code, which is only scanned for organizations with AI policies, and this organization doesn't have them",
 		},
 		"code with no feature flags": {
-			// The language is matched case-insensitively.
-			in:            CheckInput{Snippet: "import OpenAI from 'openai'", Language: "TypeScript"},
+			// The extension is matched case-insensitively.
+			in:            CheckInput{Snippet: "import OpenAI from 'openai'", Filename: "Index.TS"},
 			runParameters: noFlags,
-			wantErr:       "AI policies aren't enabled for this organization",
+			wantErr:       "Index.TS is application code",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -220,16 +222,20 @@ func TestCheckCmd_ValidatesBeforeLogin(t *testing.T) {
 		wantErr    string
 	}{
 		"self-hosted pricing": {
-			args: []string{"--language", "terraform"}, stdin: "resource {}", selfHosted: true,
+			args: []string{"--filename", "main.tf"}, stdin: "resource {}", selfHosted: true,
 			wantErr: "check needs Infracost Cloud",
 		},
-		"unsupported language": {
-			args: []string{"--language", "ruby"}, stdin: "puts 1",
-			wantErr: `unsupported language "ruby"`,
+		"filename with a directory": {
+			args: []string{"--filename", "infra/main.tf"}, stdin: "resource {}",
+			wantErr: `invalid filename "infra/main.tf"`,
 		},
 		"empty snippet": {
-			args:    []string{"--language", "python"},
+			args:    []string{"--filename", "app.py"},
 			wantErr: "no snippet provided",
+		},
+		"no filename flag": {
+			stdin:   "resource {}",
+			wantErr: `required flag(s) "filename" not set`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -251,48 +257,59 @@ func TestCheckCmd_ValidatesBeforeLogin(t *testing.T) {
 	}
 }
 
-// TestCheckLanguages checks each code language's stub manifest is one its
-// ecosystem can read, so the appcode parser claims the directory. Terraform
-// has none: the snippet alone is the project.
-func TestCheckLanguages(t *testing.T) {
-	for name, lang := range checkLanguages {
+func TestCheckOutcome(t *testing.T) {
+	critical := format.DiagnosticOutput{Severity: "critical", Prefix: "Failed to load module", Message: `module source "./modules/vpc" does not exist`}
+	warning := format.DiagnosticOutput{Severity: "warning", Prefix: "Missing input variable", Message: "missing input variable"}
+	resource := format.ResourceOutput{Name: "aws_instance.web"}
+	failing := []format.FinopsOutput{{
+		PolicyID: "p-1", PolicyName: "Graviton", IncludeInPullRequestComment: true, BlockPullRequest: true,
+		FailingResources: []format.FinopsFailingResourceOutput{{Name: "aws_instance.web", Line: 9}},
+	}}
+
+	for name, tc := range map[string]struct {
+		filename     string
+		project      format.ProjectOutput
+		wantErr      string
+		wantIssues   int
+		wantWarnings []string
+	}{
+		"nothing parsed, critical diagnostics": {
+			filename: "main.tf",
+			project:  format.ProjectOutput{Diagnostics: []format.DiagnosticOutput{critical, warning}},
+			wantErr:  `the snippet couldn't be checked: Failed to load module: module source "./modules/vpc" does not exist`,
+		},
+		"partly parsed: issues plus the critical diagnostics as warnings": {
+			filename:     "main.tf",
+			project:      format.ProjectOutput{Resources: []format.ResourceOutput{resource}, FinopsResults: failing, Diagnostics: []format.DiagnosticOutput{critical, warning}},
+			wantIssues:   1,
+			wantWarnings: []string{`Failed to load module: module source "./modules/vpc" does not exist`},
+		},
+		"parsed with only warnings": {
+			filename:   "main.tf",
+			project:    format.ProjectOutput{Resources: []format.ResourceOutput{resource}, FinopsResults: failing, Diagnostics: []format.DiagnosticOutput{warning}},
+			wantIssues: 1,
+		},
+		"IaC with no resources and no diagnostics": {
+			// e.g. a snippet of variables: nothing to check, nothing wrong.
+			filename: "main.tf",
+			project:  format.ProjectOutput{},
+		},
+		"application code with nothing found": {
+			filename: "test_app.py",
+			project:  format.ProjectOutput{},
+			wantErr:  "no LLM client or call found in test_app.py, so there was nothing to check",
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
-			require.NotEmpty(t, lang.file)
-			if name == "terraform" {
-				assert.False(t, lang.appCode())
+			got, err := checkOutcome(&format.Output{Projects: []format.ProjectOutput{tc.project}}, tc.filename)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
 				return
 			}
-			require.True(t, lang.appCode())
-			content := []byte(lang.manifestContent)
-			switch lang.manifest {
-			case "requirements.txt":
-				assert.Equal(t, "openai\n", lang.manifestContent)
-			case "package.json":
-				var pkg struct {
-					Dependencies map[string]string `json:"dependencies"`
-				}
-				require.NoError(t, json.Unmarshal(content, &pkg))
-				assert.Contains(t, pkg.Dependencies, "openai")
-			case "go.mod":
-				f, err := modfile.Parse("go.mod", content, nil)
-				require.NoError(t, err)
-				require.Len(t, f.Require, 1)
-				assert.Equal(t, "github.com/openai/openai-go", f.Require[0].Mod.Path)
-				assert.False(t, f.Require[0].Indirect)
-			case "pom.xml":
-				var pom struct {
-					Dependencies []struct {
-						GroupID    string `xml:"groupId"`
-						ArtifactID string `xml:"artifactId"`
-					} `xml:"dependencies>dependency"`
-				}
-				require.NoError(t, xml.Unmarshal(content, &pom))
-				require.Len(t, pom.Dependencies, 1)
-				assert.Equal(t, "com.openai", pom.Dependencies[0].GroupID)
-				assert.Equal(t, "openai-java", pom.Dependencies[0].ArtifactID)
-			default:
-				t.Fatalf("no check for manifest %q", lang.manifest)
-			}
+			require.NoError(t, err)
+			assert.Len(t, got.Issues, tc.wantIssues)
+			assert.Equal(t, tc.wantWarnings, got.Warnings)
 		})
 	}
 }
@@ -302,6 +319,15 @@ func TestRenderCheckHuman(t *testing.T) {
 		var buf bytes.Buffer
 		require.NoError(t, renderCheckHuman(&buf, CheckResult{Issues: []CheckIssue{}}))
 		assert.Contains(t, buf.String(), "No policy issues found.")
+	})
+
+	t.Run("warnings", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, renderCheckHuman(&buf, CheckResult{Issues: []CheckIssue{}, Warnings: []string{"Failed to load module: missing"}}))
+		out := buf.String()
+		assert.Contains(t, out, "Only part of the snippet was checked:")
+		assert.Contains(t, out, "Failed to load module: missing")
+		assert.Contains(t, out, "No policy issues found.")
 	})
 
 	t.Run("issues", func(t *testing.T) {

@@ -10,21 +10,20 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/infracost/cli/internal/api/dashboard"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/format"
+	"github.com/infracost/cli/internal/inspect"
 	"github.com/infracost/cli/internal/ui"
-	pkgscanner "github.com/infracost/cli/pkg/scanner"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 )
 
 // CheckInput is the parsed input for `check`. CheckCmd reads the snippet from
-// stdin and the language from --language; the MCP `check` tool populates both
+// stdin and the filename from --filename; the MCP `check` tool populates both
 // from the request payload.
 type CheckInput struct {
-	Snippet  string `json:"snippet" jsonschema:"The source to check: Terraform, or application code such as an LLM call you are about to write. Required."`
-	Language string `json:"language" jsonschema:"The snippet's language: terraform, python, javascript, typescript, go or java. Required."`
+	Snippet  string `json:"snippet" jsonschema:"The source to check: infrastructure as code (Terraform, Terragrunt, CloudFormation, ARM, Kubernetes), or application code such as an LLM call you are about to write. Required."`
+	Filename string `json:"filename" jsonschema:"The name the file would have in the repository, such as main.tf, terragrunt.hcl, template.yaml (CloudFormation), deployment.yaml (Kubernetes), azuredeploy.json (ARM), or app.py, index.ts, main.go or Main.java for application code. The format is detected from it and the content. A file name only, without a directory. Required."`
 }
 
 // Issue kinds, for CheckIssue.Kind.
@@ -56,66 +55,27 @@ type CheckIssue struct {
 // line.
 type CheckResult struct {
 	Issues []CheckIssue `json:"issues"`
-}
-
-// checkLanguage is how a snippet of one language is written for its parser.
-type checkLanguage struct {
-	// file is the name the snippet is written as.
-	file string
-	// manifest, when set, is written next to the snippet so the appcode
-	// parser claims the directory. It needs to list an AI SDK; which one
-	// doesn't change what is found, since calls are detected from the
-	// snippet's own imports.
-	manifest, manifestContent string
-}
-
-func (l checkLanguage) appCode() bool { return l.manifest != "" }
-
-var checkLanguages = map[string]checkLanguage{
-	"terraform":  {file: "main.tf"},
-	"python":     {file: "main.py", manifest: "requirements.txt", manifestContent: "openai\n"},
-	"javascript": {file: "index.js", manifest: "package.json", manifestContent: `{"dependencies":{"openai":"*"}}` + "\n"},
-	"typescript": {file: "index.ts", manifest: "package.json", manifestContent: `{"dependencies":{"openai":"*"}}` + "\n"},
-	"go":         {file: "main.go", manifest: "go.mod", manifestContent: "module snippet\n\ngo 1.22\n\nrequire github.com/openai/openai-go v1.0.0\n"},
-	"java": {file: "Main.java", manifest: "pom.xml", manifestContent: `<project>
-  <modelVersion>4.0.0</modelVersion>
-  <groupId>snippet</groupId>
-  <artifactId>snippet</artifactId>
-  <version>0</version>
-  <dependencies>
-    <dependency>
-      <groupId>com.openai</groupId>
-      <artifactId>openai-java</artifactId>
-      <version>0</version>
-    </dependency>
-  </dependencies>
-</project>
-`},
-}
-
-func checkLanguageNames() string {
-	names := make([]string, 0, len(checkLanguages))
-	for name := range checkLanguages {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return strings.Join(names, ", ")
+	// Warnings are the critical diagnostics of a snippet that was only partly
+	// parsed: the issues cover what was parsed.
+	Warnings []string `json:"warnings,omitempty" jsonschema:"Parts of the snippet that couldn't be parsed, so weren't checked. The issues cover the rest."`
 }
 
 // validate checks the input and config before anything is sent, so CheckCmd
-// can reject them before logging in. It returns the snippet's language.
-func (in CheckInput) validate(cfg *config.Config) (checkLanguage, error) {
+// can reject them before logging in.
+func (in CheckInput) validate(cfg *config.Config) error {
 	if in.Snippet == "" {
-		return checkLanguage{}, fmt.Errorf("no snippet provided")
+		return fmt.Errorf("no snippet provided")
 	}
-	lang, ok := checkLanguages[strings.ToLower(in.Language)]
-	if !ok {
-		return checkLanguage{}, fmt.Errorf("unsupported language %q: use one of %s", in.Language, checkLanguageNames())
+	if in.Filename == "" {
+		return fmt.Errorf("no filename provided: give the name the file would have in the repository, such as %s", snippetFilenameExamples)
+	}
+	if err := validateSnippetFilename(in.Filename); err != nil {
+		return err
 	}
 	if cfg.SelfHostedPricing() {
-		return checkLanguage{}, fmt.Errorf("check needs Infracost Cloud for the org's policies, and INFRACOST_CLI_PRICING_API_KEY is set")
+		return fmt.Errorf("check needs Infracost Cloud for the org's policies, and INFRACOST_CLI_PRICING_API_KEY is set")
 	}
-	return lang, nil
+	return nil
 }
 
 // Check writes the snippet to a temporary directory, scans it against the
@@ -130,29 +90,67 @@ func (in CheckInput) validate(cfg *config.Config) (checkLanguage, error) {
 // Price. `outputFormat` is the label recorded on the infracost-run telemetry
 // event.
 func Check(ctx context.Context, cfg *config.Config, source oauth2.TokenSource, in CheckInput, outputFormat string) (CheckResult, error) {
-	lang, err := in.validate(cfg)
-	if err != nil {
+	if err := in.validate(cfg); err != nil {
 		return CheckResult{}, err
 	}
 
-	files := map[string]string{lang.file: in.Snippet}
-	if lang.appCode() {
-		files[lang.manifest] = lang.manifestContent
-	}
 	output, err := scanSnippet(ctx, cfg, source, nil, snippetScan{
-		Files:        files,
+		Filename:     in.Filename,
+		Content:      in.Snippet,
 		OutputFormat: outputFormat,
-		CheckRunParameters: func(rp dashboard.RunParameters) error {
-			if lang.appCode() && !pkgscanner.AIEnabled(rp.FeatureFlags) {
-				return fmt.Errorf("AI policies aren't enabled for this organization, so there is nothing to check %s code against", in.Language)
-			}
-			return nil
-		},
 	})
 	if err != nil {
 		return CheckResult{}, err
 	}
-	return toCheckResult(output), nil
+	return checkOutcome(output, in.Filename)
+}
+
+// checkOutcome turns a snippet's scan into the result, or an error when
+// nothing in it was checked, which an empty result would hide.
+//
+// Critical diagnostics fail the check only when nothing was parsed. When
+// some resources were, the issues are returned with the diagnostics as
+// warnings, so a reference to something outside the snippet doesn't hide
+// what was checked.
+func checkOutcome(o *format.Output, filename string) (CheckResult, error) {
+	critical := criticalDiagnosticMessages(o)
+	resources := resourceCount(o)
+	switch {
+	case resources == 0 && len(critical) > 0:
+		return CheckResult{}, fmt.Errorf("the snippet couldn't be checked: %s", strings.Join(critical, "; "))
+	case resources == 0 && isAppCode(filename):
+		return CheckResult{}, fmt.Errorf("no LLM client or call found in %s, so there was nothing to check. Test files (such as test_*.py or *.test.ts) are skipped: name the snippet as a source file", filename)
+	}
+	result := toCheckResult(o)
+	result.Warnings = critical
+	return result, nil
+}
+
+// resourceCount is the number of resources across a scan's projects.
+func resourceCount(o *format.Output) int {
+	n := 0
+	for _, p := range o.Projects {
+		n += len(p.Resources)
+	}
+	return n
+}
+
+// criticalDiagnosticMessages returns a scan's critical diagnostics, each as
+// "prefix: message".
+func criticalDiagnosticMessages(o *format.Output) []string {
+	entries := inspect.CollectDiagnostics(o, false)
+	if len(entries) == 0 {
+		return nil
+	}
+	messages := make([]string, 0, len(entries))
+	for _, e := range entries {
+		msg := e.Diagnostic.Message
+		if e.Diagnostic.Prefix != "" {
+			msg = e.Diagnostic.Prefix + ": " + msg
+		}
+		messages = append(messages, msg)
+	}
+	return messages
 }
 
 // checkLevel is the level the PR check gives a policy's failures: they block
@@ -255,9 +253,10 @@ func CheckCmd(cfg *config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "Read a snippet from stdin and check it against the organization's policies",
-		Long: "Read a snippet of Terraform or application code from stdin and check it against the organization's " +
-			"policies before it is written, as the pull request check would. Prints each failing policy and whether " +
-			"it would block the pull request.",
+		Long: "Read a snippet of infrastructure as code or application code from stdin and check it against the " +
+			"organization's policies before it is written, as the pull request check would. --filename is the name " +
+			"the file would have in the repository; the format is detected from it and the content. Prints each " +
+			"failing policy and whether it would block the pull request.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			snippet, err := io.ReadAll(cmd.InOrStdin())
@@ -265,7 +264,7 @@ func CheckCmd(cfg *config.Config) *cobra.Command {
 				return fmt.Errorf("failed to read snippet from stdin: %w", err)
 			}
 			in.Snippet = string(snippet)
-			if _, err := in.validate(cfg); err != nil {
+			if err := in.validate(cfg); err != nil {
 				return err
 			}
 
@@ -297,8 +296,8 @@ func CheckCmd(cfg *config.Config) *cobra.Command {
 		},
 	}
 	cmd.Hidden = true
-	cmd.Flags().StringVar(&in.Language, "language", "", "The snippet's language: "+checkLanguageNames())
-	_ = cmd.MarkFlagRequired("language")
+	cmd.Flags().StringVar(&in.Filename, "filename", "", "The name the file would have in the repository, such as "+snippetFilenameExamples)
+	_ = cmd.MarkFlagRequired("filename")
 	return cmd
 }
 
@@ -314,6 +313,13 @@ func checkRenderers() Renderers[CheckResult] {
 
 func renderCheckHuman(w io.Writer, r CheckResult) error {
 	_, _ = fmt.Fprintln(w)
+	if len(r.Warnings) > 0 {
+		_, _ = fmt.Fprintln(w, ui.Bold("Only part of the snippet was checked:"))
+		for _, warning := range r.Warnings {
+			_, _ = fmt.Fprintf(w, "   %s\n", warning)
+		}
+		_, _ = fmt.Fprintln(w)
+	}
 	if len(r.Issues) == 0 {
 		_, _ = fmt.Fprintln(w, ui.Positive("✓ No policy issues found."))
 		return nil

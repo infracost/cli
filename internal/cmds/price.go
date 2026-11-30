@@ -22,7 +22,11 @@ type PriceInput struct {
 	// IaC is the raw Terraform source to price. Required — Price returns
 	// an error when it's empty so the agent gets immediate feedback
 	// instead of a successful zero-resource scan.
-	IaC string `json:"iac" jsonschema:"Raw Terraform / IaC source to price. Must contain at least one resource block; sending an empty string is an error."`
+	IaC string `json:"iac" jsonschema:"Raw infrastructure-as-code source to price: Terraform by default, or another format named by filename. Must contain at least one resource; sending an empty string is an error."`
+	// Filename is the name the IaC is written as, which the parsers pick
+	// its format from. Empty is main.tf, so Terraform, as before it was
+	// added. PriceCmd populates this from --filename.
+	Filename string `json:"filename,omitempty" jsonschema:"The name the file would have in the repository, such as main.tf, terragrunt.hcl, template.yaml (CloudFormation), deployment.yaml (Kubernetes) or azuredeploy.json (ARM). The format is detected from it and the content. A file name only, without a directory. Optional; defaults to main.tf."`
 	// Currency is the ISO 4217 code prices are rendered in. Empty falls
 	// through to the scanner's default ("USD"). PriceCmd populates this
 	// from cfg.Currency (bound to --currency); the MCP tool handler
@@ -51,7 +55,8 @@ func Price(ctx context.Context, cfg *config.Config, source oauth2.TokenSource, s
 		return nil, fmt.Errorf("no IaC content provided")
 	}
 	return scanSnippet(ctx, cfg, source, store, snippetScan{
-		Files:        map[string]string{"main.tf": in.IaC},
+		Filename:     in.Filename,
+		Content:      in.IaC,
 		Currency:     in.Currency,
 		OutputFormat: outputFormat,
 	})
@@ -75,6 +80,11 @@ func PriceCmd(cfg *config.Config) *cobra.Command {
 			}
 			in.IaC = string(iac)
 			in.Currency = cfg.Currency
+			if in.Filename != "" {
+				if err := validateSnippetFilename(in.Filename); err != nil {
+					return err
+				}
+			}
 
 			outputFormat := "text"
 			switch {
@@ -111,6 +121,7 @@ func PriceCmd(cfg *config.Config) *cobra.Command {
 	}
 	cmd.Hidden = true
 	cmd.Flags().StringVar(&cfg.Currency, "currency", "", "ISO 4217 currency code to use for prices (e.g. USD, EUR, GBP)")
+	cmd.Flags().StringVar(&in.Filename, "filename", "", "The name the file would have in the repository, which its format is detected from, such as main.tf, template.yaml (CloudFormation) or deployment.yaml (Kubernetes) (default main.tf)")
 	cmd.Flags().StringVar(&cfg.SSHKeyFile, "ssh-key-file", "", "Comma-separated SSH private key file(s) to use for fetching private modules over SSH (defaults to the standard ~/.ssh keys)")
 	cmd.Flags().BoolVar(&includeWarnings, "include-warnings", false, "Also show warning-severity diagnostics in the summary")
 	return cmd
