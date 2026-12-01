@@ -15,6 +15,8 @@ import (
 
 	"github.com/infracost/cli/internal/cache"
 	"github.com/infracost/cli/pkg/logging"
+	"github.com/infracost/go-proto/pkg/diagnostic"
+	parserpb "github.com/infracost/proto/gen/go/infracost/parser"
 	"github.com/infracost/proto/gen/go/infracost/parser/options"
 	pluginpb "github.com/infracost/proto/gen/go/infracost/plugin"
 	"google.golang.org/protobuf/proto"
@@ -196,10 +198,22 @@ func projectCacheFilename(absProjectPath string) string {
 	return hex.EncodeToString(h[:]) + ".pb"
 }
 
+// isCacheable reports whether resp holds no transient diagnostic. Each
+// diagnostic is checked alone, because [diagnostic.Diagnostics.Add] keeps only the first 10 non-critical ones.
+func isCacheable(resp *pluginpb.ParseResponse) bool {
+	for _, d := range resp.GetDiagnostics() {
+		if diagnostic.FromProto([]*parserpb.Diagnostic{d}).Transient().Len() > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // loadParsedResponse returns a previously-cached Parse response for
 // absProjectPath whose stored fingerprint matches the supplied one.
 // Returns nil for any failure (cache miss, fingerprint mismatch,
-// unreadable / corrupt file) — the caller falls back to re-parsing.
+// unreadable / corrupt file, not cacheable) — the caller falls back to
+// re-parsing.
 func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint string) *pluginpb.ParseResponse {
 	path := filepath.Join(parserCacheDir(pluginName, pluginVersion), projectCacheFilename(absProjectPath))
 	f, err := os.Open(path) //nolint:gosec // G304: path is derived from the cache root, not user input
@@ -227,6 +241,10 @@ func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 		logging.Debugf("parser cache unmarshal failed for %q: %s", path, err)
 		return nil
 	}
+	if !isCacheable(&resp) {
+		logging.Debugf("parser cache entry %q holds transient diagnostics, ignoring", path)
+		return nil
+	}
 	return &resp
 }
 
@@ -235,8 +253,12 @@ func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 // loadParsedResponse can detect a stale match. Uses os.CreateTemp so
 // concurrent saves don't clobber a shared `.tmp` file. Best-effort —
 // write failures are logged and swallowed so a flaky cache write never
-// aborts a scan.
+// aborts a scan. Responses with transient diagnostics are not saved.
 func saveParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint string, resp *pluginpb.ParseResponse) {
+	if !isCacheable(resp) {
+		logging.Debugf("not caching parser response for %q: transient diagnostics", absProjectPath)
+		return
+	}
 	dir := parserCacheDir(pluginName, pluginVersion)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		logging.Warnf("failed to create parser results cache dir %q: %s", dir, err)
