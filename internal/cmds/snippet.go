@@ -80,10 +80,16 @@ func validateSnippetFilename(name string) error {
 	return nil
 }
 
-// isAppCode reports whether a snippet with this filename is application code,
-// scanned by the appcode parser.
+// appCodeManifest returns the stub manifest for a snippet with this filename,
+// and whether it is application code, scanned by the appcode parser.
+func appCodeManifest(filename string) (stubManifest, bool) {
+	m, ok := appCodeManifests[strings.ToLower(filepath.Ext(filename))]
+	return m, ok
+}
+
+// isAppCode reports whether a snippet with this filename is application code.
 func isAppCode(filename string) bool {
-	_, ok := appCodeManifests[strings.ToLower(filepath.Ext(filename))]
+	_, ok := appCodeManifest(filename)
 	return ok
 }
 
@@ -91,7 +97,7 @@ func isAppCode(filename string) bool {
 // and for application code a stub manifest.
 func snippetFiles(filename, content string) map[string]string {
 	files := map[string]string{filename: content}
-	if m, ok := appCodeManifests[strings.ToLower(filepath.Ext(filename))]; ok {
+	if m, ok := appCodeManifest(filename); ok {
 		files[m.name] = m.content
 	}
 	return files

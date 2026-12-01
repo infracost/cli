@@ -79,6 +79,11 @@ func TestToOutput_PolicyPRCheckSettingsAndLines(t *testing.T) {
 					CauseAddress: `model_call["main.py"]["run"]["messages.create"][0]`,
 					Path:         "main.py",
 					StartLine:    7,
+				}, {
+					CauseAddress:        "module.vpc.aws_nat_gateway.this[0]",
+					Path:                "https://github.com/terraform-aws-modules/terraform-aws-vpc/blob/5.8.1/main.tf#L1123-L1140",
+					StartLine:           1123,
+					ModuleCallStartLine: 5,
 				}},
 			}},
 			TagPolicyResults: []event.TaggingPolicyResult{{
@@ -86,6 +91,8 @@ func TestToOutput_PolicyPRCheckSettingsAndLines(t *testing.T) {
 				PRComment:   true,
 				FailingResources: []event.TagPolicyResultResource{{
 					Address: "aws_instance.web", Path: "main.tf", Line: 5,
+				}, {
+					Address: "module.vpc.aws_vpc.this[0]", Path: "https://github.com/terraform-aws-modules/terraform-aws-vpc/blob/5.8.1/main.tf#L28-L40", Line: 28, ModuleCallLine: 5,
 				}},
 			}},
 		}},
@@ -98,13 +105,21 @@ func TestToOutput_PolicyPRCheckSettingsAndLines(t *testing.T) {
 	require.Len(t, p.FinopsResults, 1)
 	assert.True(t, p.FinopsResults[0].BlockPullRequest)
 	assert.True(t, p.FinopsResults[0].IncludeInPullRequestComment)
-	require.Len(t, p.FinopsResults[0].FailingResources, 1)
+	require.Len(t, p.FinopsResults[0].FailingResources, 2)
 	assert.Equal(t, "main.py", p.FinopsResults[0].FailingResources[0].Path)
 	assert.Equal(t, 7, p.FinopsResults[0].FailingResources[0].Line)
+	assert.Zero(t, p.FinopsResults[0].FailingResources[0].ModuleCallLine)
+	assert.Equal(t, 1123, p.FinopsResults[0].FailingResources[1].Line)
+	assert.Equal(t, 5, p.FinopsResults[0].FailingResources[1].ModuleCallLine)
 
 	require.Len(t, p.TaggingResults, 1)
 	assert.False(t, p.TaggingResults[0].BlockPullRequest)
 	assert.True(t, p.TaggingResults[0].IncludeInPullRequestComment)
+	require.Len(t, p.TaggingResults[0].FailingResources, 2)
+	assert.Equal(t, 5, p.TaggingResults[0].FailingResources[0].Line)
+	assert.Zero(t, p.TaggingResults[0].FailingResources[0].ModuleCallLine)
+	assert.Equal(t, 28, p.TaggingResults[0].FailingResources[1].Line)
+	assert.Equal(t, 5, p.TaggingResults[0].FailingResources[1].ModuleCallLine)
 }
 
 func TestComputeSummary(t *testing.T) {

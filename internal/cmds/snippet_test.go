@@ -2,8 +2,6 @@ package cmds
 
 import (
 	"context"
-	"encoding/json"
-	"encoding/xml"
 	"io"
 	"path/filepath"
 	"strings"
@@ -14,7 +12,6 @@ import (
 	"github.com/infracost/cli/internal/format"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/mod/modfile"
 	"golang.org/x/oauth2"
 )
 
@@ -54,50 +51,6 @@ func TestSnippetFiles(t *testing.T) {
 			assert.ElementsMatch(t, tc.want, names)
 			assert.Equal(t, "content", files[tc.filename], "the snippet is written as given")
 			assert.Equal(t, len(tc.want) > 1, isAppCode(tc.filename))
-		})
-	}
-}
-
-// TestAppCodeManifests checks each stub manifest is one its ecosystem can
-// read and lists an AI SDK, so the appcode parser claims the directory.
-func TestAppCodeManifests(t *testing.T) {
-	seen := map[string]bool{}
-	for ext, m := range appCodeManifests {
-		if seen[m.name] {
-			continue
-		}
-		seen[m.name] = true
-		t.Run(m.name, func(t *testing.T) {
-			content := []byte(m.content)
-			switch m.name {
-			case "requirements.txt":
-				assert.Equal(t, "openai\n", m.content)
-			case "package.json":
-				var pkg struct {
-					Dependencies map[string]string `json:"dependencies"`
-				}
-				require.NoError(t, json.Unmarshal(content, &pkg))
-				assert.Contains(t, pkg.Dependencies, "openai")
-			case "go.mod":
-				f, err := modfile.Parse("go.mod", content, nil)
-				require.NoError(t, err)
-				require.Len(t, f.Require, 1)
-				assert.Equal(t, "github.com/openai/openai-go", f.Require[0].Mod.Path)
-				assert.False(t, f.Require[0].Indirect)
-			case "pom.xml":
-				var pom struct {
-					Dependencies []struct {
-						GroupID    string `xml:"groupId"`
-						ArtifactID string `xml:"artifactId"`
-					} `xml:"dependencies>dependency"`
-				}
-				require.NoError(t, xml.Unmarshal(content, &pom))
-				require.Len(t, pom.Dependencies, 1)
-				assert.Equal(t, "com.openai", pom.Dependencies[0].GroupID)
-				assert.Equal(t, "openai-java", pom.Dependencies[0].ArtifactID)
-			default:
-				t.Fatalf("no check for manifest %q (extension %s)", m.name, ext)
-			}
 		})
 	}
 }

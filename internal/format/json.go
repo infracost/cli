@@ -137,9 +137,13 @@ type FinopsFailingResourceOutput struct {
 	Name   string              `json:"name"`
 	Issues []FinopsIssueOutput `json:"issues"`
 	// Path and Line are where the resource is defined, relative to the
-	// scanned directory.
+	// scanned directory. For a resource in a module, they are in the
+	// module's files.
 	Path string `json:"path,omitempty"`
 	Line int    `json:"line,omitempty"`
+	// ModuleCallLine is the line of the module call that creates the
+	// resource, for a resource in a module.
+	ModuleCallLine int `json:"module_call_line,omitempty"`
 }
 
 type FinopsIssueOutput struct {
@@ -187,6 +191,7 @@ type FailingTaggingResourceOutput struct {
 	InvalidTags          []InvalidTagOutput            `json:"invalid_tags"`
 	Path                 string                        `json:"path"`
 	Line                 int                           `json:"line"`
+	ModuleCallLine       int                           `json:"module_call_line,omitempty"`
 	MissingMandatoryTags []string                      `json:"missing_mandatory_tags"`
 	PropagationProblems  []TagPropagationProblemOutput `json:"propagation_problems"`
 }
@@ -390,10 +395,11 @@ func convertProjectResult(pr *ProjectResult) ProjectOutput {
 				})
 			}
 			failingResources = append(failingResources, FinopsFailingResourceOutput{
-				Name:   fr.CauseAddress,
-				Issues: issues,
-				Path:   fr.Path,
-				Line:   int(fr.StartLine),
+				Name:           fr.CauseAddress,
+				Issues:         issues,
+				Path:           fr.Path,
+				Line:           int(fr.StartLine),
+				ModuleCallLine: int(fr.ModuleCallStartLine),
 			})
 		}
 		finopsResults = append(finopsResults, FinopsOutput{
@@ -740,6 +746,7 @@ func convertFailingTaggingResource(r event.TagPolicyResultResource) FailingTaggi
 		InvalidTags:          invalidTags,
 		Path:                 r.Path,
 		Line:                 r.Line,
+		ModuleCallLine:       r.ModuleCallLine,
 		MissingMandatoryTags: r.MissingMandatoryTags,
 		PropagationProblems:  propagationProblems,
 	}

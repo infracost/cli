@@ -42,7 +42,7 @@ func TestToCheckResult(t *testing.T) {
 				PolicyID: "p-warn", PolicyName: "Graviton", PolicySlug: "aws-use-graviton", PolicyMessage: "Use Graviton.",
 				IncludeInPullRequestComment: true,
 				FailingResources: []format.FinopsFailingResourceOutput{{
-					Name: "aws_instance.web", Line: 3,
+					Name: "aws_instance.web", Path: "main.tf", Line: 3,
 					Issues: []format.FinopsIssueOutput{{Description: "Switch to m6g.large"}, {Description: "Or m7g.large"}},
 				}},
 			},
@@ -52,11 +52,14 @@ func TestToCheckResult(t *testing.T) {
 				FailingResources: []format.FinopsFailingResourceOutput{},
 			},
 			{
-				PolicyID: "p-ai", PolicyName: "Deprecated models", PolicySlug: "ai-deprecated-models", PolicyMessage: "Flags deprecated models.",
+				// In a module: its line is in the module's file, so the
+				// module call's line is used.
+				PolicyID: "p-nat", PolicyName: "NAT gateways", PolicySlug: "aws-nat-gateway", PolicyMessage: "Share NAT gateways.",
 				IncludeInPullRequestComment: true, BlockPullRequest: true,
 				FailingResources: []format.FinopsFailingResourceOutput{{
-					Name: `model_call["main.py"]["run"]["messages.create"][0]`, Path: "main.py", Line: 9,
-					Issues: []format.FinopsIssueOutput{{Description: "`gpt-4o` is deprecated. Move to `gpt-6-luna`."}},
+					Name: "module.vpc.aws_nat_gateway.this[0]", Path: "https://github.com/terraform-aws-modules/terraform-aws-vpc/blob/5.8.1/main.tf#L1123-L1140",
+					Line: 1123, ModuleCallLine: 5,
+					Issues: []format.FinopsIssueOutput{{Description: "Use a single NAT gateway."}},
 				}},
 			},
 		},
@@ -64,34 +67,50 @@ func TestToCheckResult(t *testing.T) {
 			PolicyID: "t-1", PolicyName: "FinOps tags", Message: "Tag everything.",
 			IncludeInPullRequestComment: true, BlockPullRequest: true,
 			FailingResources: []format.FailingTaggingResourceOutput{{
-				Address: "aws_instance.web", Line: 3, MissingMandatoryTags: []string{"Service"},
+				Address: "aws_instance.web", Path: "main.tf", Line: 3, MissingMandatoryTags: []string{"Service"},
+			}, {
+				Address: "module.vpc.aws_vpc.this[0]", Path: "https://github.com/terraform-aws-modules/terraform-aws-vpc/blob/5.8.1/main.tf#L28-L40",
+				Line: 28, ModuleCallLine: 5, MissingMandatoryTags: []string{"Service"},
 			}},
 		}},
 	}}}
 
-	got := toCheckResult(out)
+	got := toCheckResult(out, "main.tf")
 
 	// Blocking first, then by line; the passing policy has no issue.
-	require.Len(t, got.Issues, 3)
+	require.Len(t, got.Issues, 4)
 	assert.Equal(t, CheckIssue{
 		Kind: checkKindTagging, PolicyID: "t-1", PolicyName: "FinOps tags",
 		Level: checkLevelBlock, Message: "Tag everything.", Description: "Missing mandatory tags: Service.",
 		Address: "aws_instance.web", Line: 3,
 	}, got.Issues[0])
 	assert.Equal(t, CheckIssue{
-		Kind: checkKindFinops, PolicyID: "p-ai", PolicyName: "Deprecated models", PolicySlug: "ai-deprecated-models",
-		Level: checkLevelBlock, Message: "Flags deprecated models.", Description: "`gpt-4o` is deprecated. Move to `gpt-6-luna`.",
-		Address: `model_call["main.py"]["run"]["messages.create"][0]`, Line: 9,
+		Kind: checkKindFinops, PolicyID: "p-nat", PolicyName: "NAT gateways", PolicySlug: "aws-nat-gateway",
+		Level: checkLevelBlock, Message: "Share NAT gateways.", Description: "Use a single NAT gateway.",
+		Address: "module.vpc.aws_nat_gateway.this[0]", Line: 5,
 	}, got.Issues[1])
+	assert.Equal(t, CheckIssue{
+		Kind: checkKindTagging, PolicyID: "t-1", PolicyName: "FinOps tags",
+		Level: checkLevelBlock, Message: "Tag everything.", Description: "Missing mandatory tags: Service.",
+		Address: "module.vpc.aws_vpc.this[0]", Line: 5,
+	}, got.Issues[2])
 	assert.Equal(t, CheckIssue{
 		Kind: checkKindFinops, PolicyID: "p-warn", PolicyName: "Graviton", PolicySlug: "aws-use-graviton",
 		Level: checkLevelWarn, Message: "Use Graviton.", Description: "Switch to m6g.large\nOr m7g.large",
 		Address: "aws_instance.web", Line: 3,
-	}, got.Issues[2])
+	}, got.Issues[3])
+}
+
+func TestSnippetLine(t *testing.T) {
+	assert.Equal(t, 9, snippetLine("app.py", "app.py", 9, 0), "defined in the snippet")
+	assert.Equal(t, 5, snippetLine("main.tf", "https://github.com/org/mod/blob/v1/main.tf#L28-L40", 28, 5), "in a remote module")
+	assert.Equal(t, 5, snippetLine("main.tf", ".infracost/terraform_modules/abc/main.tf", 28, 5), "in a downloaded module")
+	assert.Equal(t, 4, snippetLine("template.yaml", "", 4, 0), "no path, not in a module")
+	assert.Equal(t, 4, snippetLine("template.yaml", "./template.yaml", 4, 0), "path spelt differently, not in a module")
 }
 
 func TestToCheckResult_NoIssuesIsEmptyList(t *testing.T) {
-	got := toCheckResult(&format.Output{Projects: []format.ProjectOutput{{}}})
+	got := toCheckResult(&format.Output{Projects: []format.ProjectOutput{{}}}, "main.tf")
 	body, err := json.Marshal(got)
 	require.NoError(t, err)
 	// An empty list, not null, so an agent reads it as "no issues".
@@ -289,10 +308,22 @@ func TestCheckOutcome(t *testing.T) {
 			project:    format.ProjectOutput{Resources: []format.ResourceOutput{resource}, FinopsResults: failing, Diagnostics: []format.DiagnosticOutput{warning}},
 			wantIssues: 1,
 		},
-		"IaC with no resources and no diagnostics": {
-			// e.g. a snippet of variables: nothing to check, nothing wrong.
+		"IaC with no resources": {
+			// e.g. a snippet of variables: an empty result would read as
+			// "checked and fine".
 			filename: "main.tf",
 			project:  format.ProjectOutput{},
+			wantErr:  "no resources found in main.tf, so there was nothing to check",
+		},
+		"IaC with no resources and only warnings": {
+			filename: "main.tf",
+			project:  format.ProjectOutput{Diagnostics: []format.DiagnosticOutput{warning}},
+			wantErr:  "no resources found in main.tf, so there was nothing to check",
+		},
+		"issues with no resources are still returned": {
+			filename:   "app.py",
+			project:    format.ProjectOutput{FinopsResults: failing},
+			wantIssues: 1,
 		},
 		"application code with nothing found": {
 			filename: "test_app.py",
@@ -309,7 +340,11 @@ func TestCheckOutcome(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Len(t, got.Issues, tc.wantIssues)
-			assert.Equal(t, tc.wantWarnings, got.Warnings)
+			if tc.wantWarnings == nil {
+				assert.Empty(t, got.Warnings)
+			} else {
+				assert.Equal(t, tc.wantWarnings, got.Warnings)
+			}
 		})
 	}
 }

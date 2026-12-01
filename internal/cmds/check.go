@@ -3,7 +3,6 @@ package cmds
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -48,7 +47,7 @@ type CheckIssue struct {
 	Message     string `json:"message,omitempty" jsonschema:"The policy's message."`
 	Description string `json:"description,omitempty" jsonschema:"What is wrong with this resource and, where known, how to fix it."`
 	Address     string `json:"address" jsonschema:"The failing resource, or for application code the failing model call."`
-	Line        int    `json:"line,omitempty" jsonschema:"The line in the snippet where the failing resource or call starts."`
+	Line        int    `json:"line,omitempty" jsonschema:"The line in the snippet where the failing resource or call starts. For a resource created by a module, the line of the module call."`
 }
 
 // CheckResult is the typed output of `check`: blocking issues first, then by
@@ -108,22 +107,25 @@ func Check(ctx context.Context, cfg *config.Config, source oauth2.TokenSource, i
 // checkOutcome turns a snippet's scan into the result, or an error when
 // nothing in it was checked, which an empty result would hide.
 //
-// Critical diagnostics fail the check only when nothing was parsed. When
-// some resources were, the issues are returned with the diagnostics as
+// The check fails only when the scan found neither resources nor issues.
+// Otherwise the issues are returned with any critical diagnostics as
 // warnings, so a reference to something outside the snippet doesn't hide
 // what was checked.
 func checkOutcome(o *format.Output, filename string) (CheckResult, error) {
 	critical := criticalDiagnosticMessages(o)
-	resources := resourceCount(o)
-	switch {
-	case resources == 0 && len(critical) > 0:
-		return CheckResult{}, fmt.Errorf("the snippet couldn't be checked: %s", strings.Join(critical, "; "))
-	case resources == 0 && isAppCode(filename):
-		return CheckResult{}, fmt.Errorf("no LLM client or call found in %s, so there was nothing to check. Test files (such as test_*.py or *.test.ts) are skipped: name the snippet as a source file", filename)
-	}
-	result := toCheckResult(o)
+	result := toCheckResult(o, filename)
 	result.Warnings = critical
-	return result, nil
+	if resourceCount(o) > 0 || len(result.Issues) > 0 {
+		return result, nil
+	}
+	switch {
+	case len(critical) > 0:
+		return CheckResult{}, fmt.Errorf("the snippet couldn't be checked: %s", strings.Join(critical, "; "))
+	case isAppCode(filename):
+		return CheckResult{}, fmt.Errorf("no LLM client or call found in %s, so there was nothing to check. Test files (such as test_*.py or *.test.ts) are skipped: name the snippet as a source file", filename)
+	default:
+		return CheckResult{}, fmt.Errorf("no resources found in %s, so there was nothing to check", filename)
+	}
 }
 
 // resourceCount is the number of resources across a scan's projects.
@@ -139,9 +141,6 @@ func resourceCount(o *format.Output) int {
 // "prefix: message".
 func criticalDiagnosticMessages(o *format.Output) []string {
 	entries := inspect.CollectDiagnostics(o, false)
-	if len(entries) == 0 {
-		return nil
-	}
 	messages := make([]string, 0, len(entries))
 	for _, e := range entries {
 		msg := e.Diagnostic.Message
@@ -162,7 +161,18 @@ func checkLevel(includeInComment, block bool) string {
 	return checkLevelWarn
 }
 
-func toCheckResult(o *format.Output) CheckResult {
+// snippetLine is the line in the snippet to point at for a failing resource:
+// for a resource created by a module, the line of the module call, since
+// lines in a module's files mean nothing to the caller; otherwise its own
+// line.
+func snippetLine(filename, path string, line, moduleCallLine int) int {
+	if path != filename && moduleCallLine > 0 {
+		return moduleCallLine
+	}
+	return line
+}
+
+func toCheckResult(o *format.Output, filename string) CheckResult {
 	issues := []CheckIssue{}
 	for _, p := range o.Projects {
 		for _, r := range p.FinopsResults {
@@ -176,7 +186,7 @@ func toCheckResult(o *format.Output) CheckResult {
 					Level:      level,
 					Message:    r.PolicyMessage,
 					Address:    fr.Name,
-					Line:       fr.Line,
+					Line:       snippetLine(filename, fr.Path, fr.Line, fr.ModuleCallLine),
 				}
 				descriptions := make([]string, 0, len(fr.Issues))
 				for _, iss := range fr.Issues {
@@ -199,7 +209,7 @@ func toCheckResult(o *format.Output) CheckResult {
 					Message:     r.Message,
 					Description: describeTaggingFailure(fr, r.TagSchema),
 					Address:     fr.Address,
-					Line:        fr.Line,
+					Line:        snippetLine(filename, fr.Path, fr.Line, fr.ModuleCallLine),
 				})
 			}
 		}
@@ -304,10 +314,8 @@ func CheckCmd(cfg *config.Config) *cobra.Command {
 func checkRenderers() Renderers[CheckResult] {
 	return Renderers[CheckResult]{
 		Human: renderCheckHuman,
-		JSON:  renderCheckJSON,
-		// Like policies, the result is small and flat, so the LLM and JSON
-		// renderers emit the same shape.
-		LLM: renderCheckJSON,
+		JSON:  renderJSON[CheckResult],
+		LLM:   renderJSON[CheckResult],
 	}
 }
 
@@ -347,13 +355,4 @@ func renderCheckHuman(w io.Writer, r CheckResult) error {
 		}
 	}
 	return nil
-}
-
-func renderCheckJSON(w io.Writer, r CheckResult) error {
-	body, err := json.MarshalIndent(r, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to write JSON output: %w", err)
-	}
-	_, err = fmt.Fprintln(w, string(body))
-	return err
 }
