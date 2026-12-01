@@ -295,9 +295,12 @@ func registerMCPTools(srv *mcp.Server, cfg *config.Config, source oauth2.TokenSo
 		&mcp.Tool{
 			Name: "price",
 			Description: "Price a snippet of Infrastructure-as-Code without writing it to disk. The agent passes the raw " +
-				"Terraform source in the `iac` field and gets back monthly cost plus a per-resource breakdown for the " +
-				"resources it just sent. Use this when you have a small piece of IaC in hand and want to know what it " +
-				"would cost; for whole-directory scans use the `scan` tool instead.",
+				"source in the `iac` field and gets back monthly cost plus a per-resource breakdown for the resources it " +
+				"just sent. The snippet is Terraform unless `filename` says otherwise: pass the name the file would have " +
+				"in the repository (e.g. terragrunt.hcl, template.yaml for CloudFormation, deployment.yaml for " +
+				"Kubernetes, azuredeploy.json for ARM) and the format is detected from it. Use this when you have a " +
+				"small piece of IaC in hand and want to know what it would cost; for whole-directory scans use the " +
+				"`scan` tool instead.",
 			OutputSchema: priceSchema,
 		},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in PriceInput) (*mcp.CallToolResult, MCPPriceOutput, error) {
@@ -309,6 +312,32 @@ func registerMCPTools(srv *mcp.Server, cfg *config.Config, source oauth2.TokenSo
 				return nil, MCPPriceOutput{}, err
 			}
 			return nil, toMCPPriceOutput(result), nil
+		})
+
+	checkSchema, err := checkToolOutputSchema()
+	if err != nil {
+		panic(err)
+	}
+	mcp.AddTool(srv,
+		&mcp.Tool{
+			Name: "check",
+			Description: "Check a snippet against the active organization's policies before you write it, as the pull " +
+				"request check would. Pass the snippet in `snippet` and, in `filename`, the name the file would have in " +
+				"the repository: the format is detected from it (e.g. main.tf, terragrunt.hcl, template.yaml for " +
+				"CloudFormation, deployment.yaml for Kubernetes, azuredeploy.json for ARM, or app.py, index.ts, main.go, " +
+				"Main.java for application code). For application code, send the LLM call you are about to write: AI " +
+				"policies such as deprecated or disallowed models are checked against it. Returns each failing policy " +
+				"with its level: `block` means the pull request check would fail, so change the snippet (for example, " +
+				"switch to the model the description suggests) and check again; `warn` is reported without blocking. " +
+				"An empty list means no policy found an issue. For costs, use the `price` tool instead.",
+			OutputSchema: checkSchema,
+		},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in CheckInput) (*mcp.CallToolResult, CheckResult, error) {
+			result, err := Check(ctx, cfg, source, in, "mcp")
+			if err != nil {
+				return nil, CheckResult{}, err
+			}
+			return nil, result, nil
 		})
 
 	policiesSchema, err := policiesToolOutputSchema()

@@ -177,6 +177,15 @@ func TestMCPPriceOutputJSON(t *testing.T) {
 	assert.NotContains(t, res, "subresources", "MCPResource is flat by design")
 }
 
+// TestCheckToolOutputSchema is the canary for CheckResult's schema.
+func TestCheckToolOutputSchema(t *testing.T) {
+	schema, err := checkToolOutputSchema()
+	require.NoError(t, err)
+	require.NotNil(t, schema)
+	assert.Equal(t, "object", schema.Type)
+	assert.Contains(t, schema.Properties, "issues")
+}
+
 // TestPoliciesToolOutputSchema is the canary for any future proto-embedded
 // type accidentally getting added to PoliciesResult. The clean-shape
 // projection in toFinopsPolicyEntry / toTaggingPolicyEntry exists

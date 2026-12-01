@@ -127,11 +127,23 @@ type FinopsOutput struct {
 	PolicySlug       string                        `json:"policy_slug"`
 	PolicyMessage    string                        `json:"policy_message"`
 	FailingResources []FinopsFailingResourceOutput `json:"failing_resources"`
+	// BlockPullRequest and IncludeInPullRequestComment are the policy's PR
+	// check settings: its failures block the PR check when both are set.
+	BlockPullRequest            bool `json:"block_pull_request,omitempty"`
+	IncludeInPullRequestComment bool `json:"include_in_pull_request_comment,omitempty"`
 }
 
 type FinopsFailingResourceOutput struct {
 	Name   string              `json:"name"`
 	Issues []FinopsIssueOutput `json:"issues"`
+	// Path and Line are where the resource is defined, relative to the
+	// scanned directory. For a resource in a module, they are in the
+	// module's files.
+	Path string `json:"path,omitempty"`
+	Line int    `json:"line,omitempty"`
+	// ModuleCallLine is the line of the module call that creates the
+	// resource, for a resource in a module.
+	ModuleCallLine int `json:"module_call_line,omitempty"`
 }
 
 type FinopsIssueOutput struct {
@@ -156,6 +168,10 @@ type TaggingOutput struct {
 	// them on every failing-resource invalid-tag entry.
 	TagSchema        []TagSchemaEntry               `json:"tag_schema,omitempty"`
 	FailingResources []FailingTaggingResourceOutput `json:"failing_resources"`
+	// BlockPullRequest and IncludeInPullRequestComment are the policy's PR
+	// check settings: its failures block the PR check when both are set.
+	BlockPullRequest            bool `json:"block_pull_request,omitempty"`
+	IncludeInPullRequestComment bool `json:"include_in_pull_request_comment,omitempty"`
 }
 
 // TagSchemaEntry is the canonical, schema-level description of a single tag
@@ -175,6 +191,7 @@ type FailingTaggingResourceOutput struct {
 	InvalidTags          []InvalidTagOutput            `json:"invalid_tags"`
 	Path                 string                        `json:"path"`
 	Line                 int                           `json:"line"`
+	ModuleCallLine       int                           `json:"module_call_line,omitempty"`
 	MissingMandatoryTags []string                      `json:"missing_mandatory_tags"`
 	PropagationProblems  []TagPropagationProblemOutput `json:"propagation_problems"`
 }
@@ -378,8 +395,11 @@ func convertProjectResult(pr *ProjectResult) ProjectOutput {
 				})
 			}
 			failingResources = append(failingResources, FinopsFailingResourceOutput{
-				Name:   fr.CauseAddress,
-				Issues: issues,
+				Name:           fr.CauseAddress,
+				Issues:         issues,
+				Path:           fr.Path,
+				Line:           int(fr.StartLine),
+				ModuleCallLine: int(fr.ModuleCallStartLine),
 			})
 		}
 		finopsResults = append(finopsResults, FinopsOutput{
@@ -388,6 +408,9 @@ func convertProjectResult(pr *ProjectResult) ProjectOutput {
 			PolicySlug:       r.PolicySlug,
 			PolicyMessage:    r.PolicyMessage,
 			FailingResources: failingResources,
+
+			BlockPullRequest:            r.BlockPullRequest,
+			IncludeInPullRequestComment: r.IncludeInPullRequestComment,
 		})
 	}
 
@@ -621,6 +644,9 @@ func convertTaggingResult(tr event.TaggingPolicyResult) TaggingOutput {
 		Message:          tr.Message,
 		TagSchema:        buildTagSchema(tr.FailingResources),
 		FailingResources: failingResources,
+
+		BlockPullRequest:            tr.BlockPR,
+		IncludeInPullRequestComment: tr.PRComment,
 	}
 }
 
@@ -720,6 +746,7 @@ func convertFailingTaggingResource(r event.TagPolicyResultResource) FailingTaggi
 		InvalidTags:          invalidTags,
 		Path:                 r.Path,
 		Line:                 r.Line,
+		ModuleCallLine:       r.ModuleCallLine,
 		MissingMandatoryTags: r.MissingMandatoryTags,
 		PropagationProblems:  propagationProblems,
 	}

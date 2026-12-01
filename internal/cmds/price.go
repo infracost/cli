@@ -5,20 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"time"
 
-	"github.com/infracost/cli/internal/api"
-	"github.com/infracost/cli/internal/api/dashboard"
-	"github.com/infracost/cli/internal/api/events"
 	"github.com/infracost/cli/internal/cache"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/format"
 	"github.com/infracost/cli/internal/inspect"
-	"github.com/infracost/cli/internal/scanner"
 	"github.com/infracost/cli/internal/ui"
-	"github.com/infracost/cli/internal/vcs"
-	"github.com/infracost/cli/pkg/logging"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 )
@@ -30,7 +22,11 @@ type PriceInput struct {
 	// IaC is the raw Terraform source to price. Required — Price returns
 	// an error when it's empty so the agent gets immediate feedback
 	// instead of a successful zero-resource scan.
-	IaC string `json:"iac" jsonschema:"Raw Terraform / IaC source to price. Must contain at least one resource block; sending an empty string is an error."`
+	IaC string `json:"iac" jsonschema:"Raw infrastructure-as-code source to price: Terraform by default, or another format named by filename. Must contain at least one resource; sending an empty string is an error."`
+	// Filename is the name the IaC is written as, which the parsers pick
+	// its format from. Empty is main.tf, so Terraform, as before it was
+	// added. PriceCmd populates this from --filename.
+	Filename string `json:"filename,omitempty" jsonschema:"The name the file would have in the repository, such as main.tf, terragrunt.hcl, template.yaml (CloudFormation), deployment.yaml (Kubernetes) or azuredeploy.json (ARM). The format is detected from it and the content. A file name only, without a directory. Optional; defaults to main.tf."`
 	// Currency is the ISO 4217 code prices are rendered in. Empty falls
 	// through to the scanner's default ("USD"). PriceCmd populates this
 	// from cfg.Currency (bound to --currency); the MCP tool handler
@@ -58,81 +54,12 @@ func Price(ctx context.Context, cfg *config.Config, source oauth2.TokenSource, s
 	if in.IaC == "" {
 		return nil, fmt.Errorf("no IaC content provided")
 	}
-
-	dir, err := os.MkdirTemp("", "infracost-price-*")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temporary directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	tmpFile := filepath.Join(dir, "main.tf")
-	if err := os.WriteFile(tmpFile, []byte(in.IaC), 0o600); err != nil {
-		return nil, fmt.Errorf("failed to write IaC to temporary file: %w", err)
-	}
-
-	repositoryURL := vcs.GetRemoteURL(dir)
-	branchName := vcs.GetCurrentBranch(dir)
-
-	// Self-hosted pricing mode prices without Infracost Cloud: run parameters
-	// stay zero-valued, so no policies or usage defaults apply.
-	var runParameters dashboard.RunParameters
-	if cfg.SelfHostedPricing() {
-		if err := cfg.ValidateSelfHostedPricing(); err != nil {
-			return nil, err
-		}
-		logging.Infof("INFRACOST_CLI_PRICING_API_KEY is set: pricing against the self-hosted pricing API only; Infracost Cloud features are disabled")
-	} else {
-		client := cfg.Dashboard.Client(api.Client(ctx, source, cfg.OrgID))
-		var rpErr error
-		runParameters, rpErr = client.RunParameters(ctx, repositoryURL, branchName)
-		if rpErr != nil {
-			return nil, fmt.Errorf("failed to retrieve run parameters: %w", rpErr)
-		}
-		if cfg.Org == "" {
-			cfg.OrgID = runParameters.OrganizationID
-		}
-	}
-
-	events.RegisterMetadata("orgId", cfg.OrgID)
-	events.RegisterMetadata("repoId", repositoryURL)
-	events.RegisterMetadata("branchId", branchName)
-
-	s := &scanner.Scanner{
-		Plugins:         &cfg.Plugins,
-		Logging:         cfg.Logging,
-		Dashboard:       cfg.Dashboard,
-		Currency:        in.Currency,
-		PricingEndpoint: cfg.PricingEndpoint,
-		CostdevEndpoint: cfg.CostdevEndpoint,
-		PricingAPIKey:   cfg.PricingAPIKey,
-		FetchAuth:       scanner.SSHFetchAuthFromValue(cfg.SSHKeyFile),
-	}
-	startTime := time.Now()
-	result, err := s.Scan(ctx, runParameters, dir, branchName, source, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to scan target: %w", err)
-	}
-	runSeconds := time.Since(startTime).Seconds()
-
-	output := format.ToOutput(result)
-
-	tracker := cfg.Events.Tracker(api.Client(ctx, source, cfg.OrgID))
-
-	// Diff against the previous cached result to detect fixed policy violations.
-	if prev, err := store.Latest(true); err != nil {
-		logging.Infof("could not load previous run data: %v", err)
-	} else {
-		logging.Infof("found previous run data in cache")
-		output.TrackDiff(ctx, tracker, prev)
-	}
-
-	if err := store.Write(dir, &output); err != nil {
-		logging.Warn("failed to cache results: " + err.Error())
-	}
-
-	output.TrackRun(ctx, tracker, runSeconds, outputFormat, nil)
-
-	return &output, nil
+	return scanSnippet(ctx, cfg, source, store, snippetScan{
+		Filename:     in.Filename,
+		Content:      in.IaC,
+		Currency:     in.Currency,
+		OutputFormat: outputFormat,
+	})
 }
 
 // PriceCmd builds the cobra command. Reads IaC from stdin into PriceInput,
@@ -153,6 +80,11 @@ func PriceCmd(cfg *config.Config) *cobra.Command {
 			}
 			in.IaC = string(iac)
 			in.Currency = cfg.Currency
+			if in.Filename != "" {
+				if err := validateSnippetFilename(in.Filename); err != nil {
+					return err
+				}
+			}
 
 			outputFormat := "text"
 			switch {
@@ -189,6 +121,7 @@ func PriceCmd(cfg *config.Config) *cobra.Command {
 	}
 	cmd.Hidden = true
 	cmd.Flags().StringVar(&cfg.Currency, "currency", "", "ISO 4217 currency code to use for prices (e.g. USD, EUR, GBP)")
+	cmd.Flags().StringVar(&in.Filename, "filename", "", "The name the file would have in the repository, which its format is detected from, such as main.tf, template.yaml (CloudFormation) or deployment.yaml (Kubernetes) (default main.tf)")
 	cmd.Flags().StringVar(&cfg.SSHKeyFile, "ssh-key-file", "", "Comma-separated SSH private key file(s) to use for fetching private modules over SSH (defaults to the standard ~/.ssh keys)")
 	cmd.Flags().BoolVar(&includeWarnings, "include-warnings", false, "Also show warning-severity diagnostics in the summary")
 	return cmd

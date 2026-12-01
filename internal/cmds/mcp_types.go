@@ -181,6 +181,16 @@ func priceToolOutputSchema() (*jsonschema.Schema, error) {
 	return schema, nil
 }
 
+// checkToolOutputSchema returns the JSON schema describing [CheckResult],
+// which has no proto embeds or rat.Rat fields, so needs no overrides.
+func checkToolOutputSchema() (*jsonschema.Schema, error) {
+	schema, err := jsonschema.For[CheckResult](nil)
+	if err != nil {
+		return nil, fmt.Errorf("building check tool output schema: %w", err)
+	}
+	return schema, nil
+}
+
 // policiesToolOutputSchema returns the JSON schema describing
 // [PoliciesResult]. PoliciesResult is built from clean Go-defined types
 // (FinopsPolicyEntry / TaggingPolicyEntry / PolicyStringFilter / …) with
