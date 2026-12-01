@@ -251,7 +251,8 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 		if err != nil {
 			return nil, fmt.Errorf("parser plugin error: %w (run with --debug or set INFRACOST_CLI_LOG_LEVEL=debug for more details)", err)
 		}
-		if fpErr == nil && response != nil {
+		// A cancelled parse may hold a partial tree.
+		if fpErr == nil && response != nil && ctx.Err() == nil {
 			saveParsedResponse(pluginName, pluginVersion, absoluteProjectPath, fingerprint, response)
 		}
 	}
