@@ -97,4 +97,5 @@ func TestLoadParsedResponse_RejectsTransientOnDisk(t *testing.T) {
 	require.NoError(t, os.WriteFile(cacheFile(), append([]byte(testFingerprint), data...), 0o600))
 
 	assert.Nil(t, loadParsedResponse(testPlugin, testVersion, testProject, testFingerprint))
+	assert.NoFileExists(t, cacheFile())
 }

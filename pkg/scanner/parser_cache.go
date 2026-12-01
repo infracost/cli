@@ -242,7 +242,11 @@ func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 		return nil
 	}
 	if !isCacheable(&resp) {
-		logging.Debugf("parser cache entry %q holds transient diagnostics, ignoring", path)
+		logging.Debugf("parser cache entry %q holds transient diagnostics, removing", path)
+		_ = f.Close() // Windows can't remove an open file
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			logging.Debugf("failed to remove parser cache entry %q: %s", path, err)
+		}
 		return nil
 	}
 	return &resp
