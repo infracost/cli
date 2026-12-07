@@ -23,6 +23,7 @@ import (
 	projecttype "github.com/infracost/go-proto/pkg/project"
 	providerconv "github.com/infracost/go-proto/pkg/providers"
 	"github.com/infracost/go-proto/pkg/rat"
+	"github.com/infracost/go-proto/pkg/tree/ai/code"
 	treeresource "github.com/infracost/go-proto/pkg/tree/resource"
 	parserapi "github.com/infracost/proto/gen/go/infracost/parser/api"
 	"github.com/infracost/proto/gen/go/infracost/parser/event"
@@ -112,6 +113,9 @@ type ProjectResult struct {
 	TagPolicyResults  []goprotoevent.TaggingPolicyResult
 	Diagnostics       []*diagnostic.Diagnostic
 	RemoteModuleCalls []string
+	// LLMCallSites are the LLM calls in an appcode project's code, from its
+	// tree. Other project types have none.
+	LLMCallSites []code.CallSite
 }
 
 // ScanProjectOptions contains all the inputs needed to scan a single project.
@@ -276,6 +280,13 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 	}
 
 	projectResult.RemoteModuleCalls = response.Tree.GetRemoteModuleCalls()
+	// A tree the call sites can't be read from leaves them out; the scan
+	// carries on.
+	if sites, err := llmCallSites(projectType, response.Tree); err != nil {
+		logging.Warnf("failed to read LLM call sites for %q: %s", opts.Project.Name, err)
+	} else {
+		projectResult.LLMCallSites = sites
+	}
 	requiredProviders := GetRequiredProvidersFromTree(response.Tree)
 	if len(requiredProviders) == 0 && projectType == repoconfig.ProjectTypeCloudFormation {
 		requiredProviders = []provider.Provider{provider.Provider_PROVIDER_AWS}
