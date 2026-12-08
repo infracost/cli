@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,4 +147,26 @@ func TestGenericOptionsFingerprint(t *testing.T) {
 	c, err := genericOptionsFingerprint(newEnv)
 	require.NoError(t, err)
 	require.NotEqual(t, a, c)
+}
+
+func TestGenericOptionsFingerprint_Workspace(t *testing.T) {
+	a, err := genericOptionsFingerprint(&options.GenericOptions{Workspace: "dev"})
+	require.NoError(t, err)
+	b, err := genericOptionsFingerprint(&options.GenericOptions{Workspace: "prod"})
+	require.NoError(t, err)
+	require.NotEqual(t, a, b)
+}
+
+func TestGenericOptionsFingerprint_EnvOrder(t *testing.T) {
+	env := map[string]string{}
+	for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
+		env[k] = k
+	}
+	want, err := genericOptionsFingerprint(&options.GenericOptions{Env: env})
+	require.NoError(t, err)
+	for range 20 {
+		got, err := genericOptionsFingerprint(&options.GenericOptions{Env: maps.Clone(env)})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
 }
