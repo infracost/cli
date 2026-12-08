@@ -53,7 +53,7 @@ func fingerprintProject(rootDir, projectDir string, depPaths []string, extra []b
 	if err != nil {
 		return "", err
 	}
-	if err := hashTree(h, projectDir, projectRel); err != nil {
+	if _, err := hashTree(h, projectDir, projectRel); err != nil {
 		return "", err
 	}
 
@@ -63,7 +63,7 @@ func fingerprintProject(rootDir, projectDir string, depPaths []string, extra []b
 			h.Write([]byte{0})
 			continue
 		}
-		if err := hashTree(h, dep.target, dep.rel); err != nil {
+		if _, err := hashTree(h, dep.target, dep.rel); err != nil {
 			return "", err
 		}
 	}
@@ -129,10 +129,12 @@ func isWithin(dir, path string) bool {
 }
 
 // hashTree hashes every file under root (or root itself, if a file),
-// naming each by label joined with its path relative to root.
-func hashTree(h hash.Hash, root, label string) error {
+// naming each by label joined with its path relative to root. It returns
+// the newest file mtime it saw.
+func hashTree(h hash.Hash, root, label string) (int64, error) {
 	var sizeBuf, nsBuf [8]byte
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+	var newest int64
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -146,6 +148,7 @@ func hashTree(h hash.Hash, root, label string) error {
 		if err != nil {
 			return err
 		}
+		newest = max(newest, info.ModTime().UnixNano())
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
@@ -158,6 +161,7 @@ func hashTree(h hash.Hash, root, label string) error {
 		h.Write(sizeBuf[:])
 		return nil
 	})
+	return newest, err
 }
 
 // genericOptionsFingerprint returns the parts of GenericOptions that can
@@ -220,12 +224,17 @@ const cacheMagic = "ICPC\x02"
 // can't trigger a huge allocation.
 const maxDepsLen = 16 << 20
 
-// fileStat is a file's freshness record. A missing file has a zero
-// ModTime and Size.
+// mtimeSlack covers filesystems with coarse mtimes (FAT is 2s).
+const mtimeSlack = 2 * time.Second
+
+// fileStat is a dependency's freshness record. A missing path has a zero
+// ModTime. For a directory, ModTime is the newest mtime in it and Digest
+// hashes every file's (path, mtime, size).
 type fileStat struct {
 	Path    string `json:"p"`
 	ModTime int64  `json:"m,omitempty"`
 	Size    int64  `json:"s,omitempty"`
+	Digest  string `json:"d,omitempty"`
 }
 
 func statFile(path string) fileStat {
@@ -233,26 +242,51 @@ func statFile(path string) fileStat {
 	if err != nil {
 		return fileStat{Path: path}
 	}
-	return fileStat{Path: path, ModTime: info.ModTime().UnixNano(), Size: info.Size()}
+	if !info.IsDir() {
+		return fileStat{Path: path, ModTime: info.ModTime().UnixNano(), Size: info.Size()}
+	}
+	h := sha256.New()
+	newest, err := hashTree(h, path, "")
+	if err != nil {
+		return fileStat{Path: path}
+	}
+	return fileStat{Path: path, ModTime: max(newest, info.ModTime().UnixNano()), Digest: hex.EncodeToString(h.Sum(nil))}
+}
+
+// inSkippedDir reports whether path is under a [cache.SkipDirs] dir below
+// projectDir. The project walk skips those, so they need their own check.
+func inSkippedDir(projectDir, path string) bool {
+	rel, err := filepath.Rel(projectDir, path)
+	if err != nil {
+		return false
+	}
+	for _, part := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
+		if cache.SkipDirs[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // treeDependencies stats each of the tree's dependency paths that is
-// inside rootDir. Paths inside projectDir are skipped, as the project walk
-// covers them. Paths outside rootDir are skipped too (module caches, temp
-// dirs). A relative path is joined to projectDir. ok is false if a
-// dependency is missing or changed after parseStart, as the parse may
-// have read other content.
-func treeDependencies(rootDir, projectDir string, paths []string, parseStart time.Time) (deps []fileStat, ok bool) {
+// inside rootDir. Paths the project walk covers are skipped. Paths outside
+// rootDir are skipped too (module caches, temp dirs). A relative path is
+// joined to projectDir. ok is false if a dependency is missing or its
+// mtime falls in the parse window, as the parse may have read other
+// content.
+func treeDependencies(rootDir, projectDir string, paths []string, parseStart, parseEnd time.Time) (deps []fileStat, ok bool) {
+	from := parseStart.Add(-mtimeSlack).UnixNano()
+	to := parseEnd.UnixNano()
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(projectDir, p)
 		}
 		p = filepath.Clean(p)
-		if !isWithin(rootDir, p) || isWithin(projectDir, p) {
+		if !isWithin(rootDir, p) || (isWithin(projectDir, p) && !inSkippedDir(projectDir, p)) {
 			continue
 		}
 		st := statFile(p)
-		if st.ModTime == 0 || st.ModTime > parseStart.UnixNano() {
+		if st.ModTime == 0 || (st.ModTime >= from && st.ModTime <= to) {
 			return nil, false
 		}
 		deps = append(deps, st)
@@ -331,7 +365,15 @@ func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 	defer func() { _ = f.Close() }()
 
 	stored, deps, ok := decodeCacheEntry(f)
-	if !ok || stored != fingerprint {
+	if !ok {
+		logging.Debugf("parser cache entry %q is old or corrupt, removing", path)
+		_ = f.Close() // Windows can't remove an open file
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			logging.Debugf("failed to remove parser cache entry %q: %s", path, err)
+		}
+		return nil
+	}
+	if stored != fingerprint {
 		return nil
 	}
 	if changed := changedDependency(deps); changed != "" {

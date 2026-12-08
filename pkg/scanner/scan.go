@@ -259,7 +259,7 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 		}
 		// A cancelled parse may hold a partial tree.
 		if fpErr == nil && response != nil && ctx.Err() == nil {
-			deps, ok := treeDependencies(opts.RootDir, absoluteProjectPath, response.GetTree().GetDependencyPaths(), parseStart)
+			deps, ok := treeDependencies(opts.RootDir, absoluteProjectPath, response.GetTree().GetDependencyPaths(), parseStart, time.Now())
 			if ok {
 				saveParsedResponse(pluginName, pluginVersion, absoluteProjectPath, fingerprint, deps, response)
 			} else {
