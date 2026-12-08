@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,6 +56,12 @@ func TestTreeDeps_RelativeEditMisses(t *testing.T) {
 	assert.Nil(t, load(project))
 }
 
+func TestTreeDeps_MissingNotSaved(t *testing.T) {
+	root, project := setupRepo(t)
+	_, ok := treeDependencies(root, project, []string{filepath.Join(root, "vars", "gone.tfvars")}, time.Now().Add(time.Hour))
+	assert.False(t, ok)
+}
+
 func TestTreeDeps_DeleteMisses(t *testing.T) {
 	setCacheRoot(t)
 	root, project := setupRepo(t)
@@ -62,18 +69,6 @@ func TestTreeDeps_DeleteMisses(t *testing.T) {
 	saveWithTreeDeps(t, root, project, dep)
 
 	require.NoError(t, os.Remove(dep))
-
-	assert.Nil(t, load(project))
-}
-
-func TestTreeDeps_AppearMisses(t *testing.T) {
-	setCacheRoot(t)
-	root, project := setupRepo(t)
-	dep := filepath.Join(root, "vars", "new.tfvars")
-	saveWithTreeDeps(t, root, project, dep)
-	require.NotNil(t, load(project))
-
-	writeFile(t, dep, `a = 1`)
 
 	assert.Nil(t, load(project))
 }
@@ -111,6 +106,17 @@ func TestLoadParsedResponse_OldFormatMisses(t *testing.T) {
 	setCacheRoot(t)
 	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile()), 0o700))
 	require.NoError(t, os.WriteFile(cacheFile(), []byte(testFingerprint), 0o600))
+
+	assert.Nil(t, load(testProject))
+}
+
+func TestLoadParsedResponse_OversizedDepsLenMisses(t *testing.T) {
+	setCacheRoot(t)
+	entry, err := encodeCacheEntry(testFingerprint, nil, nil)
+	require.NoError(t, err)
+	binary.BigEndian.PutUint32(entry[len(cacheMagic)+fingerprintHexLen:], 0xFFFFFFFF)
+	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile()), 0o700))
+	require.NoError(t, os.WriteFile(cacheFile(), entry, 0o600))
 
 	assert.Nil(t, load(testProject))
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"io/fs"
@@ -215,45 +216,47 @@ func isCacheable(resp *pluginpb.ParseResponse) bool {
 // when the layout changes: older entries then read as a miss.
 const cacheMagic = "ICPC\x02"
 
-// fileStat is a file's freshness record. Missing marks a file absent at
-// save time, so it appearing later is a miss.
+// maxDepsLen caps the deps list in a cache file, so a damaged length
+// can't trigger a huge allocation.
+const maxDepsLen = 16 << 20
+
+// fileStat is a file's freshness record. A missing file has a zero
+// ModTime and Size.
 type fileStat struct {
 	Path    string `json:"p"`
 	ModTime int64  `json:"m,omitempty"`
 	Size    int64  `json:"s,omitempty"`
-	Missing bool   `json:"x,omitempty"`
 }
 
 func statFile(path string) fileStat {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fileStat{Path: path, Missing: true}
+		return fileStat{Path: path}
 	}
 	return fileStat{Path: path, ModTime: info.ModTime().UnixNano(), Size: info.Size()}
 }
 
-// treeDependencies stats each of the tree's dependency paths that is inside
-// rootDir but outside projectDir (the project walk covers those). A
-// relative path is joined to projectDir. ok is false if a dependency
-// changed after parseStart, as the parse may have read the old content.
+// treeDependencies stats each of the tree's dependency paths that is
+// inside rootDir. Paths inside projectDir are skipped, as the project walk
+// covers them. Paths outside rootDir are skipped too (module caches, temp
+// dirs). A relative path is joined to projectDir. ok is false if a
+// dependency is missing or changed after parseStart, as the parse may
+// have read other content.
 func treeDependencies(rootDir, projectDir string, paths []string, parseStart time.Time) (deps []fileStat, ok bool) {
-	seen := make(map[string]bool)
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(projectDir, p)
 		}
 		p = filepath.Clean(p)
-		if seen[p] || !isWithin(rootDir, p) || isWithin(projectDir, p) {
+		if !isWithin(rootDir, p) || isWithin(projectDir, p) {
 			continue
 		}
-		seen[p] = true
 		st := statFile(p)
-		if !st.Missing && st.ModTime > parseStart.UnixNano() {
+		if st.ModTime == 0 || st.ModTime > parseStart.UnixNano() {
 			return nil, false
 		}
 		deps = append(deps, st)
 	}
-	sort.Slice(deps, func(i, j int) bool { return deps[i].Path < deps[j].Path })
 	return deps, true
 }
 
@@ -274,10 +277,13 @@ func encodeCacheEntry(fingerprint string, deps []fileStat, data []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
+	if len(depsJSON) > maxDepsLen {
+		return nil, fmt.Errorf("deps list is %d bytes, over the %d byte cap", len(depsJSON), maxDepsLen)
+	}
 	out := make([]byte, 0, len(cacheMagic)+fingerprintHexLen+4+len(depsJSON)+len(data))
 	out = append(out, cacheMagic...)
 	out = append(out, fingerprint...)
-	out = binary.BigEndian.AppendUint32(out, uint32(len(depsJSON))) //nolint:gosec // G115: deps list is far below 4GiB
+	out = binary.BigEndian.AppendUint32(out, uint32(len(depsJSON))) //nolint:gosec // G115: capped by maxDepsLen
 	out = append(out, depsJSON...)
 	return append(out, data...), nil
 }
@@ -293,7 +299,11 @@ func decodeCacheEntry(r io.Reader) (fingerprint string, deps []fileStat, ok bool
 		return "", nil, false
 	}
 	fingerprint = string(header[len(cacheMagic) : len(cacheMagic)+fingerprintHexLen])
-	depsJSON := make([]byte, binary.BigEndian.Uint32(header[len(cacheMagic)+fingerprintHexLen:]))
+	depsLen := binary.BigEndian.Uint32(header[len(cacheMagic)+fingerprintHexLen:])
+	if depsLen > maxDepsLen {
+		return "", nil, false
+	}
+	depsJSON := make([]byte, depsLen)
 	if _, err := io.ReadFull(r, depsJSON); err != nil {
 		return "", nil, false
 	}
