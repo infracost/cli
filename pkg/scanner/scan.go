@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/infracost/cli/pkg/logging"
 	"github.com/infracost/cli/pkg/plugins"
@@ -246,6 +247,7 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 	}
 
 	if response == nil {
+		parseStart := time.Now()
 		response, err = parserPlugin.Parse(ctx, &pluginpb.ParseRequest{
 			Path:           absoluteProjectPath,
 			GenericOptions: genericOptions,
@@ -257,7 +259,12 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 		}
 		// A cancelled parse may hold a partial tree.
 		if fpErr == nil && response != nil && ctx.Err() == nil {
-			saveParsedResponse(pluginName, pluginVersion, absoluteProjectPath, fingerprint, response)
+			deps, ok := treeDependencies(opts.RootDir, absoluteProjectPath, response.GetTree().GetDependencyPaths(), parseStart)
+			if ok {
+				saveParsedResponse(pluginName, pluginVersion, absoluteProjectPath, fingerprint, deps, response)
+			} else {
+				logging.Debugf("not caching parser response for %q: a dependency changed during the parse", absoluteProjectPath)
+			}
 		}
 	}
 

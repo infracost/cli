@@ -43,7 +43,7 @@ func TestSaveParsedResponse_SkipsModuleFetchError(t *testing.T) {
 		diag(parserpb.DiagnosticType_DIAGNOSTIC_TYPE_MODULE_FETCH_ERROR, "timeout"),
 	}}
 
-	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, resp)
+	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, nil, resp)
 
 	assert.NoFileExists(t, cacheFile())
 }
@@ -56,7 +56,7 @@ func TestSaveParsedResponse_SkipsLateTransientWarning(t *testing.T) {
 	}
 	diags = append(diags, diag(parserpb.DiagnosticType_DIAGNOSTIC_TYPE_REMOTE_VARIABLE_LOAD_ERROR, "remote"))
 
-	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, &pluginpb.ParseResponse{Diagnostics: diags})
+	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, nil, &pluginpb.ParseResponse{Diagnostics: diags})
 
 	assert.NoFileExists(t, cacheFile())
 }
@@ -65,7 +65,7 @@ func TestParsedResponse_CleanRoundTrip(t *testing.T) {
 	setCacheRoot(t)
 	resp := &pluginpb.ParseResponse{}
 
-	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, resp)
+	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, nil, resp)
 
 	got := loadParsedResponse(testPlugin, testVersion, testProject, testFingerprint)
 	require.NotNil(t, got)
@@ -79,7 +79,7 @@ func TestParsedResponse_StableCriticalRoundTrip(t *testing.T) {
 	}}
 	require.True(t, resp.Diagnostics[0].Critical)
 
-	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, resp)
+	saveParsedResponse(testPlugin, testVersion, testProject, testFingerprint, nil, resp)
 
 	got := loadParsedResponse(testPlugin, testVersion, testProject, testFingerprint)
 	require.NotNil(t, got)
@@ -94,7 +94,9 @@ func TestLoadParsedResponse_RejectsTransientOnDisk(t *testing.T) {
 	data, err := proto.Marshal(resp)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile()), 0o700))
-	require.NoError(t, os.WriteFile(cacheFile(), append([]byte(testFingerprint), data...), 0o600))
+	entry, err := encodeCacheEntry(testFingerprint, nil, data)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cacheFile(), entry, 0o600))
 
 	assert.Nil(t, loadParsedResponse(testPlugin, testVersion, testProject, testFingerprint))
 	assert.NoFileExists(t, cacheFile())

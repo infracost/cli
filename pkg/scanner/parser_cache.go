@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"hash"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/infracost/cli/internal/cache"
 	"github.com/infracost/cli/pkg/logging"
@@ -209,9 +211,102 @@ func isCacheable(resp *pluginpb.ParseResponse) bool {
 	return true
 }
 
+// cacheMagic heads every parser-results cache file. Bump the version byte
+// when the layout changes: older entries then read as a miss.
+const cacheMagic = "ICPC\x02"
+
+// fileStat is a file's freshness record. Missing marks a file absent at
+// save time, so it appearing later is a miss.
+type fileStat struct {
+	Path    string `json:"p"`
+	ModTime int64  `json:"m,omitempty"`
+	Size    int64  `json:"s,omitempty"`
+	Missing bool   `json:"x,omitempty"`
+}
+
+func statFile(path string) fileStat {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStat{Path: path, Missing: true}
+	}
+	return fileStat{Path: path, ModTime: info.ModTime().UnixNano(), Size: info.Size()}
+}
+
+// treeDependencies stats each of the tree's dependency paths that is inside
+// rootDir but outside projectDir (the project walk covers those). A
+// relative path is joined to projectDir. ok is false if a dependency
+// changed after parseStart, as the parse may have read the old content.
+func treeDependencies(rootDir, projectDir string, paths []string, parseStart time.Time) (deps []fileStat, ok bool) {
+	seen := make(map[string]bool)
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(projectDir, p)
+		}
+		p = filepath.Clean(p)
+		if seen[p] || !isWithin(rootDir, p) || isWithin(projectDir, p) {
+			continue
+		}
+		seen[p] = true
+		st := statFile(p)
+		if !st.Missing && st.ModTime > parseStart.UnixNano() {
+			return nil, false
+		}
+		deps = append(deps, st)
+	}
+	sort.Slice(deps, func(i, j int) bool { return deps[i].Path < deps[j].Path })
+	return deps, true
+}
+
+// changedDependency returns the first dep whose stat differs from now, or "".
+func changedDependency(deps []fileStat) string {
+	for _, d := range deps {
+		if statFile(d.Path) != d {
+			return d.Path
+		}
+	}
+	return ""
+}
+
+// encodeCacheEntry lays out a cache file: magic, fingerprint, uint32
+// length of the JSON deps list, the deps list, then the response.
+func encodeCacheEntry(fingerprint string, deps []fileStat, data []byte) ([]byte, error) {
+	depsJSON, err := json.Marshal(deps)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(cacheMagic)+fingerprintHexLen+4+len(depsJSON)+len(data))
+	out = append(out, cacheMagic...)
+	out = append(out, fingerprint...)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(depsJSON))) //nolint:gosec // G115: deps list is far below 4GiB
+	out = append(out, depsJSON...)
+	return append(out, data...), nil
+}
+
+// decodeCacheEntry reads the header written by encodeCacheEntry. ok is
+// false for an old or corrupt file.
+func decodeCacheEntry(r io.Reader) (fingerprint string, deps []fileStat, ok bool) {
+	header := make([]byte, len(cacheMagic)+fingerprintHexLen+4)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return "", nil, false
+	}
+	if string(header[:len(cacheMagic)]) != cacheMagic {
+		return "", nil, false
+	}
+	fingerprint = string(header[len(cacheMagic) : len(cacheMagic)+fingerprintHexLen])
+	depsJSON := make([]byte, binary.BigEndian.Uint32(header[len(cacheMagic)+fingerprintHexLen:]))
+	if _, err := io.ReadFull(r, depsJSON); err != nil {
+		return "", nil, false
+	}
+	if err := json.Unmarshal(depsJSON, &deps); err != nil {
+		return "", nil, false
+	}
+	return fingerprint, deps, true
+}
+
 // loadParsedResponse returns a previously-cached Parse response for
-// absProjectPath whose stored fingerprint matches the supplied one.
-// Returns nil for any failure (cache miss, fingerprint mismatch,
+// absProjectPath whose stored fingerprint matches the supplied one and
+// whose stored dependencies are unchanged. Returns nil for any failure
+// (cache miss, fingerprint mismatch, changed dependency, old format,
 // unreadable / corrupt file, not cacheable) — the caller falls back to
 // re-parsing.
 func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint string) *pluginpb.ParseResponse {
@@ -225,11 +320,12 @@ func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 	}
 	defer func() { _ = f.Close() }()
 
-	header := make([]byte, fingerprintHexLen)
-	if _, err := io.ReadFull(f, header); err != nil {
+	stored, deps, ok := decodeCacheEntry(f)
+	if !ok || stored != fingerprint {
 		return nil
 	}
-	if string(header) != fingerprint {
+	if changed := changedDependency(deps); changed != "" {
+		logging.Debugf("parser cache miss for %q: dependency %q changed", absProjectPath, changed)
 		return nil
 	}
 	data, err := io.ReadAll(f)
@@ -253,12 +349,12 @@ func loadParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 }
 
 // saveParsedResponse writes the Parse response for absProjectPath into
-// the parser-results cache, prefixed with the supplied fingerprint so
-// loadParsedResponse can detect a stale match. Uses os.CreateTemp so
-// concurrent saves don't clobber a shared `.tmp` file. Best-effort —
-// write failures are logged and swallowed so a flaky cache write never
-// aborts a scan. Responses with transient diagnostics are not saved.
-func saveParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint string, resp *pluginpb.ParseResponse) {
+// the parser-results cache, with the fingerprint and dependency stats
+// loadParsedResponse checks. Uses os.CreateTemp so concurrent saves
+// don't clobber a shared `.tmp` file. Best-effort — write failures are
+// logged and swallowed so a flaky cache write never aborts a scan.
+// Responses with transient diagnostics are not saved.
+func saveParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint string, deps []fileStat, resp *pluginpb.ParseResponse) {
 	if !isCacheable(resp) {
 		logging.Debugf("not caching parser response for %q: transient diagnostics", absProjectPath)
 		return
@@ -274,6 +370,11 @@ func saveParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 		logging.Warnf("failed to marshal parser response for cache: %s", err)
 		return
 	}
+	out, err := encodeCacheEntry(fingerprint, deps, data)
+	if err != nil {
+		logging.Warnf("failed to encode parser cache entry: %s", err)
+		return
+	}
 
 	tmp, err := os.CreateTemp(dir, "parser-*.tmp")
 	if err != nil {
@@ -281,9 +382,6 @@ func saveParsedResponse(pluginName, pluginVersion, absProjectPath, fingerprint s
 		return
 	}
 	tmpPath := tmp.Name()
-	out := make([]byte, 0, fingerprintHexLen+len(data))
-	out = append(out, []byte(fingerprint)...)
-	out = append(out, data...)
 	if _, err := tmp.Write(out); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
