@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -214,6 +215,39 @@ func isCacheable(resp *pluginpb.ParseResponse) bool {
 		}
 	}
 	return true
+}
+
+// bicepRegistryRef matches a Bicep registry or template spec reference,
+// direct (br:, ts:) or by a bicepconfig.json alias (br/, ts/).
+var bicepRegistryRef = regexp.MustCompile(`'(?:br|ts)[:/]`)
+
+// usesBicepRegistryModule reports whether any .bicep or .bicepparam file
+// under projectDir references a registry module. A registry tag can move
+// with no repo change, so such a parse is never cached.
+func usesBicepRegistryModule(projectDir string) bool {
+	found := false
+	_ = filepath.WalkDir(projectDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != projectDir && cache.SkipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".bicep" && ext != ".bicepparam" {
+			return nil
+		}
+		data, err := os.ReadFile(path) //nolint:gosec // G304: walking the user's own project
+		if err == nil && bicepRegistryRef.Match(data) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // cacheMagic heads every parser-results cache file. Bump the version byte

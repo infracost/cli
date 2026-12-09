@@ -86,6 +86,11 @@ func wrapProviderError(name string, err error) error {
 // an appcode project without AIEnabled. Callers leave it out of their results.
 var ErrProjectSkipped = errors.New("project skipped: app code is only scanned with AI policies enabled")
 
+// projectTypeBicep is the Bicep project type. go-proto has no constant for it yet.
+const projectTypeBicep projecttype.Type = "bicep"
+
+var errBicepRegistryModule = errors.New("project uses a Bicep registry module")
+
 // aiProviderName is the ai provider's name. It and the appcode parser are only
 // used when ScanProjectOptions.AIEnabled is set.
 const aiProviderName = "infracost/ai"
@@ -233,12 +238,15 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 
 	var fingerprint string
 	genericFingerprint, fpErr := genericOptionsFingerprint(genericOptions)
+	if fpErr == nil && projectType == projectTypeBicep && usesBicepRegistryModule(absoluteProjectPath) {
+		fpErr = errBicepRegistryModule
+	}
 	if fpErr == nil {
 		extra := append(append(genericFingerprint, 0), rawOptions...)
 		fingerprint, fpErr = fingerprintProject(opts.RootDir, absoluteProjectPath, opts.Project.DependencyPaths, extra)
 	}
 	if fpErr != nil {
-		logging.Debugf("parser fingerprint failed for %q: %s", absoluteProjectPath, fpErr)
+		logging.Debugf("parser cache skipped for %q: %s", absoluteProjectPath, fpErr)
 	}
 
 	var response *pluginpb.ParseResponse
