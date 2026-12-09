@@ -117,6 +117,12 @@ type ProjectResult struct {
 	// LLMCallSites are the LLM calls in an appcode project's code, from its
 	// tree. Other project types have none.
 	LLMCallSites []code.CallSite
+	// LLMCallSitesRead reports whether LLMCallSites was read from the
+	// project's tree. It is false when the project has no tree (it ended with
+	// a critical diagnostic) or its call sites couldn't be read, so an empty
+	// LLMCallSites doesn't mean the project has no LLM calls. Comparing call
+	// sites across commits should skip a project unless both sides are read.
+	LLMCallSitesRead bool
 }
 
 // ScanProjectOptions contains all the inputs needed to scan a single project.
@@ -287,13 +293,7 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 	}
 
 	projectResult.RemoteModuleCalls = response.Tree.GetRemoteModuleCalls()
-	// A tree the call sites can't be read from leaves them out; the scan
-	// carries on.
-	if sites, err := llmCallSites(projectType, response.Tree); err != nil {
-		logging.Warnf("failed to read LLM call sites for %q: %s", opts.Project.Name, err)
-	} else {
-		projectResult.LLMCallSites = sites
-	}
+	setLLMCallSites(projectResult, projectType, response.Tree)
 	requiredProviders := GetRequiredProvidersFromTree(response.Tree)
 	if len(requiredProviders) == 0 && projectType == repoconfig.ProjectTypeCloudFormation {
 		requiredProviders = []provider.Provider{provider.Provider_PROVIDER_AWS}

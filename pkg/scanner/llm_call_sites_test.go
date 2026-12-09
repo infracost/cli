@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"errors"
 	"testing"
 
 	projecttype "github.com/infracost/go-proto/pkg/project"
@@ -10,11 +11,13 @@ import (
 	"github.com/infracost/go-proto/pkg/tree/resource"
 	"github.com/infracost/go-proto/pkg/tree/value"
 	"github.com/infracost/proto/gen/go/infracost/parser"
+	treepb "github.com/infracost/proto/gen/go/infracost/tree"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestLLMCallSites(t *testing.T) {
+func appCodeTree(t *testing.T) *treepb.Tree {
+	t.Helper()
 	appTree := &gotree.Tree{AI: ai.AI{Code: code.Code{
 		Clients: []code.Client{{
 			Resource: resource.Resource{ID: "client-1"},
@@ -35,6 +38,11 @@ func TestLLMCallSites(t *testing.T) {
 	}}}
 	tree, err := appTree.ToProto()
 	require.NoError(t, err)
+	return tree
+}
+
+func TestLLMCallSites(t *testing.T) {
+	tree := appCodeTree(t)
 
 	sites, err := llmCallSites(projecttype.AppCode, tree)
 	require.NoError(t, err)
@@ -53,4 +61,33 @@ func TestLLMCallSites(t *testing.T) {
 	sites, err = llmCallSites(projecttype.AppCode, nil)
 	require.NoError(t, err)
 	assert.Nil(t, sites)
+}
+
+func TestSetLLMCallSites(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		result := &ProjectResult{Name: "app"}
+		setLLMCallSites(result, projecttype.AppCode, appCodeTree(t))
+		assert.True(t, result.LLMCallSitesRead)
+		assert.Len(t, result.LLMCallSites, 1)
+	})
+
+	t.Run("no call sites to read", func(t *testing.T) {
+		result := &ProjectResult{Name: "infra"}
+		setLLMCallSites(result, projecttype.Terraform, appCodeTree(t))
+		assert.True(t, result.LLMCallSitesRead)
+		assert.Empty(t, result.LLMCallSites)
+	})
+
+	t.Run("read fails", func(t *testing.T) {
+		orig := callSitesFromProto
+		t.Cleanup(func() { callSitesFromProto = orig })
+		callSitesFromProto = func(*treepb.Tree) ([]code.CallSite, error) {
+			return nil, errors.New("bad tree")
+		}
+
+		result := &ProjectResult{Name: "app"}
+		setLLMCallSites(result, projecttype.AppCode, appCodeTree(t))
+		assert.False(t, result.LLMCallSitesRead)
+		assert.Nil(t, result.LLMCallSites)
+	})
 }
