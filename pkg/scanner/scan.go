@@ -89,7 +89,10 @@ var ErrProjectSkipped = errors.New("project skipped: app code is only scanned wi
 // projectTypeBicep is the Bicep project type. go-proto has no constant for it yet.
 const projectTypeBicep projecttype.Type = "bicep"
 
-var errBicepRegistryModule = errors.New("project uses a Bicep registry module")
+// errBicepNotCached skips the parse cache for Bicep. A registry module tag
+// can move with no local change, and the CLI can't see which modules a
+// parse pulled.
+var errBicepNotCached = errors.New("parse cache is off for Bicep projects")
 
 // aiProviderName is the ai provider's name. It and the appcode parser are only
 // used when ScanProjectOptions.AIEnabled is set.
@@ -238,8 +241,8 @@ func ScanProject(ctx context.Context, opts *ScanProjectOptions) (*ProjectResult,
 
 	var fingerprint string
 	genericFingerprint, fpErr := genericOptionsFingerprint(genericOptions)
-	if fpErr == nil && projectType == projectTypeBicep && usesBicepRegistryModule(absoluteProjectPath) {
-		fpErr = errBicepRegistryModule
+	if fpErr == nil && projectType == projectTypeBicep {
+		fpErr = errBicepNotCached
 	}
 	if fpErr == nil {
 		extra := append(append(genericFingerprint, 0), rawOptions...)

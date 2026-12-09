@@ -1,73 +1,68 @@
 package scanner
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
+	"github.com/infracost/cli/pkg/plugins"
+	repoconfig "github.com/infracost/config"
+	pluginpb "github.com/infracost/proto/gen/go/infracost/plugin"
+	"github.com/infracost/proto/gen/go/infracost/tree"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
-func TestUsesBicepRegistryModule(t *testing.T) {
-	tests := []struct {
-		name  string
-		files map[string]string
-		want  bool
-	}{
-		{
-			name:  "local module only",
-			files: map[string]string{"main.bicep": "module st './storage.bicep' = {\n  name: 'st'\n}\n"},
+type countingParser struct {
+	pluginpb.ParserServiceClient
+	calls *int
+}
+
+func (p countingParser) Parse(context.Context, *pluginpb.ParseRequest, ...grpc.CallOption) (*pluginpb.ParseResponse, error) {
+	*p.calls++
+	return &pluginpb.ParseResponse{Tree: &tree.Tree{}}, nil
+}
+
+// scanTwice runs ScanProject twice on the same project and returns the
+// number of parser calls.
+func scanTwice(t *testing.T, root string, project *repoconfig.Project) int {
+	t.Helper()
+	calls := 0
+	cfg := &plugins.Config{
+		LoadParserPluginForProject: func(context.Context, string) (*plugins.ParserPlugin, error) {
+			return &plugins.ParserPlugin{
+				ParserServiceClient: countingParser{calls: &calls},
+				Info:                &pluginpb.GetPluginInfoResponse{Name: "test-parser", Version: "0.0.0", Type: pluginpb.PluginType_PARSER},
+				ParserConfig:        &pluginpb.GetParserConfigResponse{},
+			}, nil
 		},
-		{
-			name:  "registry module",
-			files: map[string]string{"main.bicep": "module st 'br:myreg.azurecr.io/bicep/storage:v1' = {}\n"},
-			want:  true,
-		},
-		{
-			name:  "registry alias",
-			files: map[string]string{"main.bicep": "module st 'br/public:avm/res/storage/storage-account:0.9.0' = {}\n"},
-			want:  true,
-		},
-		{
-			name:  "template spec",
-			files: map[string]string{"main.bicep": "module st 'ts:00000000-0000-0000-0000-000000000000/rg/spec:1.0' = {}\n"},
-			want:  true,
-		},
-		{
-			name:  "template spec alias",
-			files: map[string]string{"main.bicep": "module st 'ts/CoreSpecs:storage:v1' = {}\n"},
-			want:  true,
-		},
-		{
-			name:  "nested module file",
-			files: map[string]string{"main.bicep": "module m './mods/m.bicep' = {}\n", "mods/m.bicep": "module x 'br/public:avm/x:1.0' = {}\n"},
-			want:  true,
-		},
-		{
-			name:  "bicepparam using registry module",
-			files: map[string]string{"main.bicepparam": "using 'br/public:avm/res/storage/storage-account:0.9.0'\n"},
-			want:  true,
-		},
-		{
-			name:  "upper-case suffix",
-			files: map[string]string{"MAIN.BICEP": "module st 'br:myreg.azurecr.io/storage:v1' = {}\n"},
-			want:  true,
-		},
-		{
-			name:  "ref in a non-bicep file",
-			files: map[string]string{"main.bicep": "param x string\n", "README.md": "module st 'br:myreg.azurecr.io/storage:v1'\n"},
-		},
-		{
-			name:  "ref in a skipped dir",
-			files: map[string]string{"main.bicep": "param x string\n", "node_modules/x/main.bicep": "module st 'br:myreg.azurecr.io/storage:v1' = {}\n"},
-		},
+		LoadProviderPlugins: func(context.Context) ([]*plugins.ProviderPlugin, error) { return nil, nil },
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for name, content := range tt.files {
-				writeFile(t, filepath.Join(dir, name), content)
-			}
-			assert.Equal(t, tt.want, usesBicepRegistryModule(dir))
-		})
+	for range 2 {
+		_, err := ScanProject(context.Background(), &ScanProjectOptions{RootDir: root, Project: project, Plugins: cfg})
+		require.NoError(t, err)
 	}
+	return calls
+}
+
+func TestScanProject_BicepEntryFileSkipsParseCache(t *testing.T) {
+	setCacheRoot(t)
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "main.bicep"), "module st './modules/storage.bicep' = {\n  name: 'st'\n}\n")
+	writeFile(t, filepath.Join(root, "modules", "storage.bicep"), "module sa 'br/public:avm/res/storage/storage-account:0.9.0' = {\n  name: 'sa'\n}\n")
+
+	calls := scanTwice(t, root, &repoconfig.Project{Name: "bicep", Type: projectTypeBicep, Path: "main.bicep"})
+
+	assert.Equal(t, 2, calls)
+}
+
+func TestScanProject_TerraformUsesParseCache(t *testing.T) {
+	setCacheRoot(t)
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "main.tf"), `resource "aws_instance" "a" {}`)
+
+	calls := scanTwice(t, root, &repoconfig.Project{Name: "tf", Type: repoconfig.ProjectTypeTerraform, Path: "."})
+
+	assert.Equal(t, 1, calls)
 }
