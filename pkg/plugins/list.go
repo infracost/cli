@@ -36,7 +36,23 @@ type ListItem struct {
 	// Version is the version reported by the plugin via GetPluginInfo, or
 	// "unknown" when the plugin is installed but can't be queried.
 	Version string
+
+	// Source says where the plugin came from: "builtin" for the required
+	// set, "registry" for receipts-tracked registry installs, and "manual"
+	// for binaries dropped into the plugin directory by hand.
+	Source string
+
+	// Official is true for registry plugins whose manifest marks them as
+	// maintained by Infracost. Builtin plugins are implicitly official.
+	Official bool
 }
+
+// ListItem Source values.
+const (
+	SourceBuiltin  = "builtin"
+	SourceRegistry = "registry"
+	SourceManual   = "manual"
+)
 
 // List returns every plugin the CLI knows about: each entry in the required
 // set (whether installed or not) plus any extra plugins found in the plugin
@@ -81,6 +97,8 @@ func (c *Config) List() []ListItem {
 			Path:      path,
 			Installed: installed,
 			Required:  true,
+			Source:    SourceBuiltin,
+			Official:  true,
 		}
 		if i, ok := infoByPath[path]; ok {
 			if i.name != "" {
@@ -92,6 +110,15 @@ func (c *Config) List() []ListItem {
 			item.Version = "unknown"
 		}
 		items = append(items, item)
+	}
+
+	// Receipts identify which extra binaries were installed from the
+	// registry (and at what version) vs. dropped in manually.
+	receiptByBinary := make(map[string]Receipt)
+	if receipts, err := listReceipts(dir); err == nil {
+		for _, r := range receipts {
+			receiptByBinary[pluginBinaryName(r.Binary)] = r
+		}
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -113,13 +140,23 @@ func (c *Config) List() []ListItem {
 			Path:      path,
 			Installed: flatPluginBinaryExists(path),
 			Required:  false,
+			Source:    SourceManual,
+		}
+		if receipt, ok := receiptByBinary[entry.Name()]; ok {
+			item.Key = receipt.Key
+			item.Type = receipt.Type
+			item.Version = receipt.Version
+			item.Source = SourceRegistry
+			item.Official = receipt.Official
 		}
 		if i, ok := infoByPath[path]; ok {
 			item.Type = i.typ
 			if i.name != "" {
 				item.Name = i.name
 			}
-			item.Version = i.version
+			if i.version != "" {
+				item.Version = i.version
+			}
 		}
 		if item.Installed && item.Version == "" {
 			item.Version = "unknown"

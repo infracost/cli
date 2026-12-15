@@ -105,52 +105,92 @@ func (m *Manager) Install(ctx context.Context, pluginName, wantVersion string) (
 
 	logging.Infof("downloading plugin %q version %s for %s/%s", pluginName, resolvedVersion, runtime.GOOS, runtime.GOARCH)
 
-	if err := ui.RunWithSpinnerErr(ctx, fmt.Sprintf("Downloading %s %s...", pluginName, resolvedVersion), fmt.Sprintf("Downloaded %s %s", pluginName, resolvedVersion), func(ctx context.Context) error {
-		logging.Debugf("downloading plugin archive from %s", artifactURL)
-		archivePath, err := downloadAndVerify(ctx, artifactURL, artifactSHA)
-		if err != nil {
-			return fmt.Errorf("failed to download plugin %q: %w", pluginName, err)
-		}
-		defer func() { _ = os.Remove(archivePath) }()
-
-		if err := os.MkdirAll(filepath.Dir(binaryPath), 0o750); err != nil {
-			return fmt.Errorf("failed to create plugin directory: %w (use INFRACOST_CLI_PLUGIN_CACHE_DIRECTORY to change the location or INFRACOST_CLI_PLUGIN_DIR for local plugins)", err)
-		}
-
-		tmpBinary := binaryPath + ".tmp"
-		defer func() { _ = os.Remove(tmpBinary) }()
-
-		switch {
-		case strings.HasSuffix(artifactName, ".tar.gz"):
-			err = unpackTarGz(archivePath, tmpBinary, pluginName)
-		case strings.HasSuffix(artifactName, ".zip"):
-			err = unpackZip(archivePath, tmpBinary, binaryName)
-		default:
-			err = fmt.Errorf("unsupported archive format for %s", artifactName)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to unpack plugin %q: %w", pluginName, err)
-		}
-
-		if err := os.Chmod(tmpBinary, 0o750); err != nil { //nolint:gosec // G302: plugin binary must be executable
-			return fmt.Errorf("failed to make plugin binary executable: %w", err)
-		}
-
-		if err := removeExistingPluginPath(binaryPath); err != nil {
-			return err
-		}
-
-		if err := renameWithRetry(tmpBinary, binaryPath); err != nil {
-			return fmt.Errorf("failed to install plugin binary: %w", err)
-		}
-
-		return nil
+	if err := installArtifact(ctx, artifactInstall{
+		URL:        artifactURL,
+		SHA256:     artifactSHA,
+		EntryName:  pluginName,
+		BinaryPath: binaryPath,
+		Display:    pluginName,
+		Version:    resolvedVersion,
 	}); err != nil {
 		return "", err
 	}
 
 	logging.Infof("installed plugin %q to %s", pluginName, binaryPath)
 	return binaryPath, nil
+}
+
+// artifactInstall describes one plugin archive to download and install.
+type artifactInstall struct {
+	// URL is the archive location; the extension (.tar.gz or .zip) selects
+	// the unpacker.
+	URL string
+	// SHA256 is the expected archive checksum; empty skips verification.
+	SHA256 string
+	// EntryName is the archive entry to extract, without the .exe suffix
+	// (zip archives are matched with it appended).
+	EntryName string
+	// BinaryPath is the final install location of the extracted binary.
+	BinaryPath string
+	// Display and Version only affect user-facing progress output.
+	Display string
+	Version string
+	// Verify, when set, runs against the extracted temp binary before it
+	// replaces any existing install; an error aborts the install.
+	Verify func(ctx context.Context, tmpBinary string) error
+}
+
+// installArtifact downloads, verifies, unpacks, and atomically installs a
+// plugin archive. It is the shared tail of every install path — first-party
+// plugins from the release host and registry plugins alike.
+func installArtifact(ctx context.Context, a artifactInstall) error {
+	return ui.RunWithSpinnerErr(ctx, fmt.Sprintf("Downloading %s %s...", a.Display, a.Version), fmt.Sprintf("Downloaded %s %s", a.Display, a.Version), func(ctx context.Context) error {
+		logging.Debugf("downloading plugin archive from %s", a.URL)
+		archivePath, err := downloadAndVerify(ctx, a.URL, a.SHA256)
+		if err != nil {
+			return fmt.Errorf("failed to download plugin %q: %w", a.Display, err)
+		}
+		defer func() { _ = os.Remove(archivePath) }()
+
+		if err := os.MkdirAll(filepath.Dir(a.BinaryPath), 0o750); err != nil {
+			return fmt.Errorf("failed to create plugin directory: %w (use INFRACOST_CLI_PLUGIN_CACHE_DIRECTORY to change the location or INFRACOST_CLI_PLUGIN_DIR for local plugins)", err)
+		}
+
+		tmpBinary := a.BinaryPath + ".tmp"
+		defer func() { _ = os.Remove(tmpBinary) }()
+
+		switch {
+		case strings.HasSuffix(a.URL, ".tar.gz"):
+			err = unpackTarGz(archivePath, tmpBinary, a.EntryName)
+		case strings.HasSuffix(a.URL, ".zip"):
+			err = unpackZip(archivePath, tmpBinary, pluginBinaryName(a.EntryName))
+		default:
+			err = fmt.Errorf("unsupported archive format for %s", a.URL)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to unpack plugin %q: %w", a.Display, err)
+		}
+
+		if err := os.Chmod(tmpBinary, 0o750); err != nil { //nolint:gosec // G302: plugin binary must be executable
+			return fmt.Errorf("failed to make plugin binary executable: %w", err)
+		}
+
+		if a.Verify != nil {
+			if err := a.Verify(ctx, tmpBinary); err != nil {
+				return err
+			}
+		}
+
+		if err := removeExistingPluginPath(a.BinaryPath); err != nil {
+			return err
+		}
+
+		if err := renameWithRetry(tmpBinary, a.BinaryPath); err != nil {
+			return fmt.Errorf("failed to install plugin binary: %w", err)
+		}
+
+		return nil
+	})
 }
 
 func pluginArchiveName() string {
