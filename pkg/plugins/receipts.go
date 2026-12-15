@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/infracost/cli/internal/cache"
 	"github.com/infracost/cli/pkg/logging"
 )
 
 // receiptsDirName is the subdirectory of the plugin directory where install
 // receipts live. Discovery skips directories, so receipts are never dialed as
-// plugin candidates.
-const receiptsDirName = "receipts"
+// plugin candidates, and cache pruning exempts the directory by name.
+const receiptsDirName = cache.PluginReceiptsDirname
 
 const receiptAPIVersion = "v1"
 

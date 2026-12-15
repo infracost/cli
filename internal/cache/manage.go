@@ -448,9 +448,16 @@ func pruneByMtime(dir string, dirOnly bool, age time.Duration) {
 	}
 }
 
+// PluginReceiptsDirname is the subdirectory of the plugin directory where
+// pkg/plugins records registry install receipts. Defined here (rather than
+// in pkg/plugins, which imports this package) so prunePlugins knows not to
+// sweep it as a legacy directory.
+const PluginReceiptsDirname = "receipts"
+
 // prunePlugins removes:
-//   - any *directory* under plugins/ (legacy pre-flat layout — current
-//     installs put binaries directly at <plugins>/<name>).
+//   - any *directory* under plugins/ except receipts/ (legacy pre-flat
+//     layout — current installs put binaries directly at <plugins>/<name>,
+//     and receipts/ tracks registry installs).
 //   - any .sha256 / .version sidecar files (no longer written — the CLI
 //     asks each plugin for its version via GetPluginInfo and verifies
 //     checksums only at install time).
@@ -469,6 +476,9 @@ func prunePlugins() {
 		target := filepath.Join(dir, name)
 
 		if e.IsDir() {
+			if name == PluginReceiptsDirname {
+				continue
+			}
 			if err := os.RemoveAll(target); err != nil {
 				logging.Warnf("failed to remove legacy plugin directory %q: %s", target, err)
 			}
