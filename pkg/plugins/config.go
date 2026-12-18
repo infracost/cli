@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/infracost/cli/pkg/config/process"
+	pb "github.com/infracost/proto/gen/go/infracost/plugin"
 )
 
 var _ process.Processor = (*Config)(nil)
@@ -29,6 +30,12 @@ type Config struct {
 	// available.
 	AutoUpdate bool `env:"INFRACOST_CLI_PLUGIN_AUTO_UPDATE" default:"true"`
 
+	// RegistryURL is the base URL of the community plugin registry used by
+	// `plugin install` — a repository of reviewed manifests served as raw
+	// files over HTTPS. Enterprises can mirror the registry and its
+	// artifacts internally and point this at the mirror.
+	RegistryURL string `env:"INFRACOST_CLI_PLUGIN_REGISTRY_URL" default:"https://raw.githubusercontent.com/haarchri/infracost-plugins/main"`
+
 	managerMu sync.Mutex
 	manager   *Manager
 
@@ -41,6 +48,20 @@ type Config struct {
 	// running real subprocesses. When non-nil, ProviderPlugins calls this
 	// instead of the Manager.
 	LoadProviderPlugins func(context.Context) ([]*ProviderPlugin, error)
+
+	// queryInfoFn lets tests stub the registry install's plugin info check
+	// without spawning real binaries. When nil, queryPluginInfo is used.
+	queryInfoFn func(context.Context, string) (*pb.GetPluginInfoResponse, error)
+}
+
+// registryURL returns the configured registry base URL, falling back to the
+// default when the Config was constructed without going through the config
+// processor (tests, direct construction).
+func (c *Config) registryURL() string {
+	if c.RegistryURL != "" {
+		return c.RegistryURL
+	}
+	return DefaultRegistryURL
 }
 
 func (c *Config) Process() {
@@ -101,7 +122,10 @@ func (c *Config) UpdatePlugins(ctx context.Context) error {
 	})
 	defer mgr.Close()
 
-	return mgr.EnsureInstalled(ctx)
+	if err := mgr.EnsureInstalled(ctx); err != nil {
+		return err
+	}
+	return c.updateRegistryPlugins(ctx)
 }
 
 // ParserPluginForProject returns the parser plugin that handles the given
