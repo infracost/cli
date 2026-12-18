@@ -248,14 +248,16 @@ jobs:
           VERSION: v${{ needs.version.outputs.version }}
           VERSION_NO_V: ${{ needs.version.outputs.version }}
         run: |
+          # latest/ moves each release; keep CDN copies short-lived in case an invalidation misses one.
+          CACHE="public, max-age=300"
           printf "%s\n" "$VERSION_NO_V" > version.txt
           # The build-and-release matrix's targets; keep the two in step.
           for T in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             EXT="tar.gz"; [ "${T%/*}" = "windows" ] && EXT="zip"
             BASE="s3://${BUCKET}/cli/${T}"
-            aws s3 cp "${BASE}/${VERSION}/data.${EXT}" "${BASE}/latest/data.${EXT}"
-            aws s3 cp "${BASE}/${VERSION}/data.${EXT}.sha256" "${BASE}/latest/data.${EXT}.sha256"
-            aws s3 cp version.txt "${BASE}/latest/version"
+            aws s3 cp --cache-control "$CACHE" --metadata-directive REPLACE "${BASE}/${VERSION}/data.${EXT}" "${BASE}/latest/data.${EXT}"
+            aws s3 cp --cache-control "$CACHE" --metadata-directive REPLACE "${BASE}/${VERSION}/data.${EXT}.sha256" "${BASE}/latest/data.${EXT}.sha256"
+            aws s3 cp --cache-control "$CACHE" version.txt "${BASE}/latest/version"
           done
 
   invalidate-cloudfront:
