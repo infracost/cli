@@ -279,8 +279,15 @@ jobs:
             --distribution-id "$DISTRIBUTION_ID" \
             --paths "/cli/*" \
             --query Invalidation.Id --output text)
-          echo "Waiting for invalidation $ID"
-          aws cloudfront wait invalidation-completed --distribution-id "$DISTRIBUTION_ID" --id "$ID"
+          # Invalidations can take 15+ minutes; the built-in waiter gives up after 10.
+          for _ in $(seq 1 90); do
+            STATUS=$(aws cloudfront get-invalidation --distribution-id "$DISTRIBUTION_ID" --id "$ID" --query Invalidation.Status --output text)
+            echo "Invalidation $ID: $STATUS"
+            [ "$STATUS" = "Completed" ] && exit 0
+            sleep 20
+          done
+          echo "::error::Invalidation $ID did not complete in 30 minutes"
+          exit 1
 
   # Publishing creates the tag, which the org tag ruleset only lets the cli-tag
   # identity do.
