@@ -9,11 +9,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/api/dashboard"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/ui"
 	"github.com/infracost/cli/version"
+	"github.com/infracost/cliux/prompt"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 )
@@ -77,7 +77,7 @@ func ensureOrgExists(ctx context.Context, cfg *config.Config, source oauth2.Toke
 
 	name, err := promptForOrgName(suggestedOrgName(uc.Email))
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return errors.New("organization creation cancelled")
 		}
 		return err
@@ -134,9 +134,8 @@ func Setup(cfg *config.Config) *cobra.Command {
 			fmt.Println()
 
 			// On Ctrl+C anywhere in the setup flow, print a branded goodbye
-			// and exit cleanly. huh's per-prompt abort handling continues to
-			// work for navigating to "Skip" inside individual menus; this
-			// catches the case where the user wants to bail out entirely.
+			// and exit cleanly. Inside a prompt, Esc and Ctrl+C skip that step;
+			// this catches the case where the user wants to bail out entirely.
 			//
 			// os.Exit bypasses deferred cleanup, so we explicitly close
 			// plugin subprocesses here — otherwise the hashicorp/go-plugin
@@ -315,16 +314,9 @@ func runSetupStep(title string, fn func() error) error {
 
 	fmt.Println()
 
-	var confirm bool
-	err := huh.NewConfirm().
-		Title(title).
-		Affirmative("Yes").
-		Negative("Skip").
-		Value(&confirm).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	confirm, err := prompt.Confirm{Title: title, No: "Skip"}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return nil
 		}
 		return err

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/ui"
+	"github.com/infracost/cliux/prompt"
 )
 
 // ciPlatform is a CI platform `ci setup --pipeline` can detect, and configure
@@ -269,20 +269,17 @@ func promptCIPlatform(matched []ciPlatform) (ciPlatform, error) {
 			strings.Join(names, ", "), errCINotInteractive, strings.Join(ids, ", "))
 	}
 
-	opts := make([]huh.Option[string], 0, len(matched))
+	opts := make([]prompt.Option[string], 0, len(matched))
 	for _, p := range matched {
-		opts = append(opts, huh.NewOption(p.name, p.id))
+		opts = append(opts, prompt.Option[string]{Label: p.name, Value: p.id})
 	}
 
-	var selected string
-	err := huh.NewSelect[string]().
-		Title("This repository has config for more than one CI platform. Which should Infracost use?").
-		Options(opts...).
-		Value(&selected).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	selected, err := prompt.Select[string]{
+		Title:   "This repository has config for more than one CI platform. Which should Infracost use?",
+		Options: opts,
+	}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return ciPlatform{}, errCIPlatformNotSelected
 		}
 		return ciPlatform{}, err

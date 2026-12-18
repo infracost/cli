@@ -584,7 +584,7 @@ func tasksCreateFixRenderers() Renderers[CreateFixResult] {
 func renderCreateFixHuman(w io.Writer, r CreateFixResult) error {
 	_, _ = fmt.Fprintln(w)
 	_, _ = fmt.Fprintf(w, "%s Action created %s\n",
-		ui.Positive("✔"),
+		ui.Positive("✓"),
 		ui.Mutedf("(%s)", r.ActionID),
 	)
 	_, _ = fmt.Fprintln(w)

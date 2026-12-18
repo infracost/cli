@@ -21,6 +21,7 @@ import (
 	"github.com/infracost/cli/pkg/scanner"
 	"github.com/infracost/cli/pkg/stacktrace"
 	"github.com/infracost/cli/version"
+	"github.com/infracost/cliux/prompt"
 	"github.com/infracost/go-proto/pkg/diagnostic"
 	parserpb "github.com/infracost/proto/gen/go/infracost/parser"
 	"github.com/spf13/cobra"
@@ -292,7 +293,8 @@ func run() (exitCode int) {
 	}
 
 	err := cmd.Execute()
-	if err != nil {
+	// Ctrl+C or Esc is the person's choice, not a failure to report.
+	if err != nil && !errors.Is(err, prompt.ErrCancelled) {
 		diags = diags.Add(diagnostic.FromError(parserpb.DiagnosticType_DIAGNOSTIC_TYPE_FAILED_OPERATION, reportedError(err)))
 	}
 
@@ -365,6 +367,9 @@ func run() (exitCode int) {
 			_ = analytics.TrackInfracostError(context.Background(), tracker, analytics.InfracostErrorProperties{Error: &message})
 		}
 		return 1
+	}
+	if errors.Is(err, prompt.ErrCancelled) {
+		return 130
 	}
 	if err != nil {
 		return 1

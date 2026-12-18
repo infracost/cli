@@ -40,5 +40,5 @@ func TestSetup_AlreadyLoggedIn(t *testing.T) {
 		_ = cmd.Execute()
 	})
 
-	assert.Contains(t, output, "✔  Already logged in")
+	assert.Contains(t, output, "✓  Already logged in")
 }

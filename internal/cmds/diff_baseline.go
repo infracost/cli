@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/ui"
 	pkgscanner "github.com/infracost/cli/pkg/scanner"
+	"github.com/infracost/cliux/prompt"
 )
 
 // errBaselineSaved ends a `diff` that had no baseline and made one. It is not
@@ -26,15 +26,11 @@ func offerBaselineScan(ctx context.Context, cfg *config.Config, absPath, display
 		return false, nil
 	}
 
-	var confirm bool
-	if err := huh.NewConfirm().
-		Title(fmt.Sprintf("Nothing has been scanned yet, so there is no baseline. Scan %s now and save it as the baseline?", displayPath)).
-		Affirmative("Yes").
-		Negative("No").
-		Value(&confirm).
-		WithTheme(ui.BrandTheme()).
-		Run(); err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+	confirm, err := prompt.Confirm{
+		Title: fmt.Sprintf("Nothing has been scanned yet, so there is no baseline. Scan %s now and save it as the baseline?", displayPath),
+	}.Run(ctx)
+	if err != nil {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return false, nil
 		}
 		return false, err

@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/api"
 	"github.com/infracost/cli/internal/api/dashboard"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/ui"
 	"github.com/infracost/cli/pkg/auth"
 	"github.com/infracost/cli/pkg/logging"
+	"github.com/infracost/cliux/prompt"
 	"golang.org/x/oauth2"
 )
 
@@ -91,7 +91,7 @@ func resolveOrg(ctx context.Context, cfg *config.Config, source oauth2.TokenSour
 				}
 			}
 		}
-		if pickErr != nil && !errors.Is(pickErr, huh.ErrUserAborted) {
+		if pickErr != nil && !errors.Is(pickErr, prompt.ErrCancelled) {
 			return fmt.Errorf("selecting organization: %w", pickErr)
 		}
 	}
@@ -122,7 +122,7 @@ func ensurePersonalOrg(ctx context.Context, cfg *config.Config, source oauth2.To
 	ui.Warn("You don't belong to an Infracost organization yet.")
 	chosen, err := promptForOrgName(name)
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return dashboard.Organization{}, false, nil
 		}
 		return dashboard.Organization{}, false, err

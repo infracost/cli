@@ -3,93 +3,44 @@ package ui
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/infracost/cliux/theme"
 	"github.com/liamg/tml"
 )
 
-// Brand palette. Two variants are kept — one tuned for dark terminals
-// (where text needs to be light/saturated to pop against a near-black
-// background) and one for light terminals (where text needs to be
-// darker/desaturated to retain contrast against a near-white background).
-// The active palette is picked at init time based on terminal background
-// detection. Truecolor (24-bit) is emitted directly. Any callsite that
-// wants color goes through the helpers in this file so `--no-color` /
-// NO_COLOR can short-circuit uniformly.
-const (
-	// Dark-terminal palette (default).
-	darkText    = "234;233;242" // #EAE9F2
-	darkFail    = "239;68;68"   // #EF4444
-	darkWarn    = "255;186;8"   // #FFBA08
-	darkSuccess = "16;217;160"  // #10D9A0
-	darkBrand   = "108;112;242" // #6C70F2
-	darkAccent  = "177;184;248" // #B1B8F8 — command names, identifiers
-	darkInfo    = "34;211;238"  // #22D3EE — also used for inline code
-	darkMuted   = "116;124;162" // #747CA2
-
-	// Light-terminal palette: darker, less saturated variants picked for
-	// AA contrast on white. Mirrors Tailwind's 600–700 range.
-	lightText    = "31;41;55"    // #1F2937 — gray-800
-	lightFail    = "185;28;28"   // #B91C1C — red-700
-	lightWarn    = "180;83;9"    // #B45309 — amber-700
-	lightSuccess = "4;120;87"    // #047857 — emerald-700
-	lightBrand   = "79;70;229"   // #4F46E5 — indigo-600
-	lightAccent  = "67;56;202"   // #4338CA — indigo-700
-	lightInfo    = "14;116;144"  // #0E7490 — cyan-700
-	lightMuted   = "75;85;99"    // #4B5563 — gray-600
-)
-
-// Hex variants of the same palette, surfaced so adaptive lipgloss colors
-// (used by huh themes, the spinner, etc.) stay in sync with the truecolor
-// codes above.
-const (
-	hexBrandDark    = "#6C70F2"
-	hexAccentDark   = "#B1B8F8"
-	hexInfoDark     = "#22D3EE"
-	hexSuccessDark  = "#10D9A0"
-	hexWarnDark     = "#FFBA08"
-	hexFailDark     = "#EF4444"
-	hexMutedDark    = "#747CA2"
-	hexTextDark     = "#EAE9F2"
-
-	hexBrandLight   = "#4F46E5"
-	hexAccentLight  = "#4338CA"
-	hexInfoLight    = "#0E7490"
-	hexSuccessLight = "#047857"
-	hexWarnLight    = "#B45309"
-	hexFailLight    = "#B91C1C"
-	hexMutedLight   = "#4B5563"
-	hexTextLight    = "#1F2937"
-)
+// The palette is cliux's: one set of semantic colors for every Infracost
+// CLI, resolved for a dark or a light terminal. cli keeps cliux's default
+// accent, the design-system pink.
 
 const (
-	reset     = "\x1b[0m"
-	boldOn    = "\x1b[1m"
-	dimOn     = "\x1b[2m"
-	italicOn = "\x1b[3m"
+	reset       = "\x1b[0m"
+	boldOn      = "\x1b[1m"
+	dimOn       = "\x1b[2m"
+	italicOn    = "\x1b[3m"
 	underlineOn = "\x1b[4m"
 )
 
+// fg is the truecolor foreground escape for an "R;G;B" triplet.
 func fg(triplet string) string { return "\x1b[38;2;" + triplet + "m" }
 
-// Active escape codes. Populated in init() once the background is known.
-var (
-	textCode    string
-	failCode    string
-	warnCode    string
-	successCode string
-	brandCode   string
-	accentCode  string
-	infoCode    string
-	mutedCode   string
-)
+// fgHex is the truecolor foreground escape for a "#RRGGBB" palette entry.
+func fgHex(c lipgloss.Color) string {
+	n, _ := strconv.ParseUint(strings.TrimPrefix(string(c), "#"), 16, 32)
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", n>>16, n>>8&0xff, n&0xff)
+}
 
 var (
 	colorDisabled  atomic.Bool
 	darkBackground = true // assume dark unless detection says otherwise
 )
+
+// backgroundEnv overrides background detection, which is unreliable in tmux,
+// screen and over SSH. cliux reads it too.
+const backgroundEnv = "INFRACOST_TERMINAL_BACKGROUND"
 
 // HasDarkBackground reports whether the active palette is the dark-terminal
 // variant. Useful for callers that emit truecolor escapes directly (banner,
@@ -97,75 +48,87 @@ var (
 func HasDarkBackground() bool { return darkBackground }
 
 func init() {
-	// NO_COLOR (https://no-color.org): any non-empty value disables.
-	if os.Getenv("NO_COLOR") != "" {
+	if !colorAllowed() {
 		DisableColor()
 		applyPalette()
 		return
 	}
-	// Pre-scan --no-color so the toggle is set before any callsite (including
-	// the help template) renders. Cobra's flag parsing happens too late.
-	for _, arg := range os.Args[1:] {
-		if arg == "--no-color" {
-			DisableColor()
-			applyPalette()
-			return
-		}
-		if v, ok := strings.CutPrefix(arg, "--no-color="); ok && v != "false" && v != "0" {
-			DisableColor()
-			applyPalette()
-			return
-		}
-	}
-	// Plain stdout (pipe/file) gets no color either.
-	if info, err := os.Stdout.Stat(); err != nil || (info.Mode()&os.ModeCharDevice) == 0 {
-		DisableColor()
-		applyPalette()
-		return
-	}
-	// Honor an explicit override (useful when terminal detection is flaky,
-	// e.g. inside tmux/screen, or over SSH). Accepts light/dark only.
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("INFRACOST_TERMINAL_BACKGROUND"))) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(backgroundEnv))) {
 	case "light":
 		darkBackground = false
 	case "dark":
 		darkBackground = true
 	default:
-		// Ask the terminal. Defaults to dark on detection failure.
-		darkBackground = lipgloss.HasDarkBackground()
+		darkBackground = probeDark()
+	}
+	// A redirected stdout turns these helpers off but must not set NO_COLOR:
+	// the spinner and prompts draw on stderr, which may still be a terminal.
+	if info, err := os.Stdout.Stat(); err != nil || (info.Mode()&os.ModeCharDevice) == 0 {
+		colorDisabled.Store(true)
+		tml.DisableFormatting()
+	}
+	// Marks and prompts draw on stderr.
+	if !isTerminal(os.Stderr) {
+		theme.DisableColor()
 	}
 	applyPalette()
 }
 
+// colorAllowed is false under NO_COLOR or --no-color, which forbid color
+// everywhere rather than on one stream.
+func colorAllowed() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	// Read --no-color here because cobra parses flags after the help template
+	// has already rendered.
+	for _, arg := range os.Args[1:] {
+		if arg == "--no-color" {
+			return false
+		}
+		if v, ok := strings.CutPrefix(arg, "--no-color="); ok && v != "false" && v != "0" {
+			return false
+		}
+	}
+	return true
+}
+
+// probeDark asks the terminal for its background on stdout, or on stderr
+// when stdout is redirected. With neither a terminal it assumes dark.
+func probeDark() bool {
+	for _, f := range []*os.File{os.Stdout, os.Stderr} {
+		if isTerminal(f) {
+			return lipgloss.NewRenderer(f).HasDarkBackground()
+		}
+	}
+	return true
+}
+
+// applyPalette makes lipgloss and cliux use the background found here, so
+// neither probes again and both agree. cliux reads backgroundEnv once, so
+// it is set only for that read and child processes don't inherit it.
 func applyPalette() {
-	if darkBackground {
-		textCode = fg(darkText)
-		failCode = fg(darkFail)
-		warnCode = fg(darkWarn)
-		successCode = fg(darkSuccess)
-		brandCode = fg(darkBrand)
-		accentCode = fg(darkAccent)
-		infoCode = fg(darkInfo)
-		mutedCode = fg(darkMuted)
+	lipgloss.SetHasDarkBackground(darkBackground)
+	if os.Getenv(backgroundEnv) != "" {
+		theme.Colors()
 		return
 	}
-	textCode = fg(lightText)
-	failCode = fg(lightFail)
-	warnCode = fg(lightWarn)
-	successCode = fg(lightSuccess)
-	brandCode = fg(lightBrand)
-	accentCode = fg(lightAccent)
-	infoCode = fg(lightInfo)
-	mutedCode = fg(lightMuted)
+	bg := "light"
+	if darkBackground {
+		bg = "dark"
+	}
+	_ = os.Setenv(backgroundEnv, bg)
+	theme.Colors()
+	_ = os.Unsetenv(backgroundEnv)
 }
 
 // DisableColor turns off ALL color from this CLI — the truecolor
-// helpers below, direct `tml.*` usage, and any lipgloss-based rendering
-// (huh prompts, spinners) via the NO_COLOR convention. Safe to call
-// multiple times.
+// helpers below, direct `tml.*` usage, cliux, and any lipgloss-based
+// rendering via the NO_COLOR convention. Safe to call multiple times.
 func DisableColor() {
 	colorDisabled.Store(true)
 	tml.DisableFormatting()
+	theme.DisableColor()
 	_ = os.Setenv("NO_COLOR", "1")
 }
 
@@ -182,35 +145,35 @@ func wrap(code, s string) string {
 // Text returns the input wrapped in the primary text color. Most output
 // can rely on the terminal's default foreground; use this only when you
 // need to "lift" text that follows colored content.
-func Text(s string) string { return wrap(textCode, s) }
+func Text(s string) string { return wrap(fgHex(theme.Colors().Text), s) }
 
 // Brand returns text in the Infracost brand-primary color (used for
 // headings and titles).
-func Brand(s string) string { return wrap(brandCode, s) }
+func Brand(s string) string { return wrap(fgHex(theme.Colors().Brand), s) }
 
 // Accent returns text in the accent color (used to highlight command
 // names, identifiers, and similar named items in lists).
-func Accent(s string) string { return wrap(accentCode, s) }
+func Accent(s string) string { return wrap(fgHex(theme.Colors().Accent), s) }
 
 // Info returns text in the info color (used for hint arrows, links,
 // and "→" action markers).
-func Info(s string) string { return wrap(infoCode, s) }
+func Info(s string) string { return wrap(fgHex(theme.Colors().Info), s) }
 
 // Code returns text in the code/literal color (regexes, inline code
 // references). Visually identical to Info; named separately for intent.
-func Code(s string) string { return wrap(infoCode, s) }
+func Code(s string) string { return wrap(fgHex(theme.Colors().Info), s) }
 
 // Muted returns text in the muted color (IDs, secondary info, brackets).
-func Muted(s string) string { return wrap(mutedCode, s) }
+func Muted(s string) string { return wrap(fgHex(theme.Colors().Muted), s) }
 
 // Danger returns text in the failure/error color.
-func Danger(s string) string { return wrap(failCode, s) }
+func Danger(s string) string { return wrap(fgHex(theme.Colors().Fail), s) }
 
 // Caution returns text in the warning color (also used for money).
-func Caution(s string) string { return wrap(warnCode, s) }
+func Caution(s string) string { return wrap(fgHex(theme.Colors().Warn), s) }
 
 // Positive returns text in the success color (passing checks, savings).
-func Positive(s string) string { return wrap(successCode, s) }
+func Positive(s string) string { return wrap(fgHex(theme.Colors().Success), s) }
 
 // Bold returns text in bold.
 func Bold(s string) string { return wrap(boldOn, s) }

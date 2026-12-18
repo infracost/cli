@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/format"
 	"github.com/infracost/cli/internal/ui"
 	pkgscanner "github.com/infracost/cli/pkg/scanner"
+	"github.com/infracost/cliux/prompt"
 	"golang.org/x/oauth2"
 )
 
@@ -26,15 +26,11 @@ func scanForInspect(ctx context.Context, cfg *config.Config, absPath, displayPat
 		return nil, noCachedResultsError(displayPath)
 	}
 
-	var confirm bool
-	if err := huh.NewConfirm().
-		Title(fmt.Sprintf("Nothing has been scanned yet. Scan %s now?", displayPath)).
-		Affirmative("Yes").
-		Negative("No").
-		Value(&confirm).
-		WithTheme(ui.BrandTheme()).
-		Run(); err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+	confirm, err := prompt.Confirm{
+		Title: fmt.Sprintf("Nothing has been scanned yet. Scan %s now?", displayPath),
+	}.Run(ctx)
+	if err != nil {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return nil, noCachedResultsError(displayPath)
 		}
 		return nil, err

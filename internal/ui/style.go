@@ -8,11 +8,13 @@ import (
 
 	"github.com/infracost/cli/pkg/auth/browser"
 	"github.com/infracost/cli/pkg/logging"
+	"github.com/infracost/cliux/term"
+	"github.com/infracost/cliux/view"
 )
 
 // Success prints a green checkmark followed by the message.
 func Success(msg string) {
-	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", Positive("✔"), msg)
+	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", view.Mark(view.Done), msg)
 }
 
 // Successf prints a green checkmark followed by a formatted message.
@@ -22,7 +24,7 @@ func Successf(format string, args ...any) {
 
 // Warn prints a yellow warning symbol followed by the message.
 func Warn(msg string) {
-	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", Caution("!"), msg)
+	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", view.Mark(view.Warned), msg)
 }
 
 // Warnf prints a yellow warning symbol followed by a formatted message.
@@ -32,7 +34,7 @@ func Warnf(format string, args ...any) {
 
 // Fail prints a red cross followed by the message.
 func Fail(msg string) {
-	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", Danger("✗"), msg)
+	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", view.Mark(view.Failed), msg)
 }
 
 // Failf prints a red cross followed by a formatted message.
@@ -42,7 +44,7 @@ func Failf(format string, args ...any) {
 
 // Step prints an info-colored arrow followed by the message.
 func Step(msg string) {
-	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", Info("→"), msg)
+	_, _ = fmt.Fprintf(logging.Output(), "  %s  %s\n", view.Arrow(), msg)
 }
 
 // Stepf prints an info-colored arrow followed by a formatted message.
@@ -63,7 +65,7 @@ func Headingf(format string, args ...any) {
 // Hint prints an indented hint line with an info-colored arrow.
 // indent is the number of leading spaces before the arrow.
 func Hint(indent int, msg string) {
-	_, _ = fmt.Fprintf(logging.Output(), "%s%s  %s\n", strings.Repeat(" ", indent), Info("→"), msg)
+	_, _ = fmt.Fprintf(logging.Output(), "%s%s  %s\n", strings.Repeat(" ", indent), view.Arrow(), msg)
 }
 
 // Hintf prints a formatted indented hint.
@@ -71,28 +73,11 @@ func Hintf(indent int, format string, args ...any) {
 	Hint(indent, fmt.Sprintf(format, args...))
 }
 
-// IsInteractive reports whether the process can run interactive prompts
-// (huh selects, confirms, etc.). This is true only when stdin is a
-// terminal AND the controlling terminal is openable.
-//
-// Both checks matter: huh/bubbletea opens /dev/tty directly on Unix,
-// independent of stdin, so a stdin-only check returns true in
-// environments where the prompt will then immediately fail with
-// "could not open a new TTY: open /dev/tty: device not configured"
-// (e.g. when invoked from agent harnesses like Claude Code that pipe a
-// pty for stdin but don't expose a controlling terminal). Returning
-// false here lets callers skip the prompt and surface a useful flag
-// hint instead.
-func IsInteractive() bool {
-	info, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	if (info.Mode() & os.ModeCharDevice) == 0 {
-		return false
-	}
-	return canOpenControllingTTY()
-}
+// IsInteractive reports whether the process can run interactive prompts:
+// stdin and stderr are terminals and the controlling terminal opens. Agent
+// harnesses such as Claude Code pipe a pty to stdin with no controlling
+// terminal, so callers skip the prompt there and name a flag instead.
+func IsInteractive() bool { return term.Interactive() }
 
 // EraseLastLines moves the cursor up n lines and erases from there to
 // the bottom of the screen. Useful for replacing transient TUI fragments

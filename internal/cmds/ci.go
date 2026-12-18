@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
 	analytics "github.com/infracost/analytics-go"
 	"github.com/infracost/cli/internal/api"
 	"github.com/infracost/cli/internal/api/dashboard"
@@ -21,6 +20,7 @@ import (
 	"github.com/infracost/cli/internal/ui"
 	"github.com/infracost/cli/internal/vcs"
 	"github.com/infracost/cli/pkg/auth/browser"
+	"github.com/infracost/cliux/prompt"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 )
@@ -357,7 +357,7 @@ func CISetupErrorKind(err error) string {
 		return "api-key-missing"
 	case errors.Is(err, errCINotInteractive):
 		return "not-interactive"
-	case errors.Is(err, huh.ErrUserAborted):
+	case errors.Is(err, prompt.ErrCancelled):
 		return "aborted"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "canceled"
@@ -702,7 +702,7 @@ func runCIPipelineSetup(ctx context.Context, cfg *config.Config, repo repoInfo, 
 	if platform.ownsFiles && anyConfigExists(repoRoot, paths) && !ciFilesAreManaged(repoRoot, paths) {
 		overwrite, err := promptExistingWorkflows(opts.Yes, repoRoot, paths)
 		if err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
+			if errors.Is(err, prompt.ErrCancelled) {
 				result.Outcome = analytics.InfracostCiSetupOutcomeOutcome_Declined
 			}
 			return false, err
@@ -739,7 +739,7 @@ func runCIPipelineSetup(ctx context.Context, cfg *config.Config, repo repoInfo, 
 		confirmed, err := confirmCISetup()
 		if err != nil || !confirmed {
 			// Answering No and backing out are the same funnel step.
-			if err == nil || errors.Is(err, huh.ErrUserAborted) {
+			if err == nil || errors.Is(err, prompt.ErrCancelled) {
 				result.Outcome = analytics.InfracostCiSetupOutcomeOutcome_Declined
 			}
 			return false, err
@@ -896,16 +896,9 @@ func confirmCISetup() (bool, error) {
 		return false, fmt.Errorf("cannot confirm in a %w — re-run with --yes to skip the confirmation prompt", errCINotInteractive)
 	}
 
-	var confirm bool
-	err := huh.NewConfirm().
-		Title("Ready?").
-		Affirmative("Yes").
-		Negative("No").
-		Value(&confirm).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	confirm, err := prompt.Confirm{Title: "Ready?"}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return false, nil
 		}
 		return false, err
@@ -952,16 +945,13 @@ func promptForAPIKey(orgSlug string, retry bool) (bool, error) {
 		return false, nil
 	}
 
-	var key string
-	err := huh.NewInput().
-		Title("Paste your Infracost API key").
-		Description("It is stored as the " + ciAPIKeySecret + " secret on your repository, not written to disk here.").
-		EchoMode(huh.EchoModePassword).
-		Value(&key).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	key, err := prompt.Input{
+		Title:  "Paste your Infracost API key",
+		Detail: "It is stored as the " + ciAPIKeySecret + " secret on your repository, not written to disk here.",
+		Masked: true,
+	}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return false, nil
 		}
 		return false, err
@@ -1003,18 +993,15 @@ func promptExistingWorkflows(yes bool, repoRoot string, paths []string) (bool, e
 		optionCancel
 	)
 
-	var selected int
-	err := huh.NewSelect[int]().
-		Title("Infracost workflow already exists. What would you like to do?").
-		Options(
-			huh.NewOption[int]("Update to latest recommended config", optionUpdate),
-			huh.NewOption[int]("Cancel", optionCancel),
-		).
-		Value(&selected).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	selected, err := prompt.Select[int]{
+		Title: "Infracost workflow already exists. What would you like to do?",
+		Options: []prompt.Option[int]{
+			{Label: "Update to latest recommended config", Value: optionUpdate},
+			{Label: "Cancel", Value: optionCancel},
+		},
+	}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return false, nil
 		}
 		return false, err

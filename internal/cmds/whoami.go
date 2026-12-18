@@ -115,7 +115,7 @@ func renderWhoAmIHuman(w io.Writer, r WhoAmIResult) error {
 	for _, org := range r.Organizations {
 		var marker, suffix string
 		if strings.EqualFold(org.Slug, r.SelectedOrgSlug) {
-			marker = "  " + ui.Positive("✔") + "  "
+			marker = "  " + ui.Positive("✓") + "  "
 			switch r.SelectedOrgSource {
 			case "repo":
 				suffix = "  " + ui.Muted("← set for this repo")
