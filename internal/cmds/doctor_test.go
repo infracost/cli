@@ -59,11 +59,11 @@ func TestHealth_AllPass(t *testing.T) {
 	// We don't assert no error since the version check hitting GitHub may fail in CI.
 	out := stripANSI(buf.String())
 	assert.Contains(t, out, "Infracost Doctor")
-	assert.Contains(t, out, "✔  Credentials found")
-	assert.Contains(t, out, "✔  Token valid")
+	assert.Contains(t, out, "✓  Credentials found")
+	assert.Contains(t, out, "✓  Token valid")
 	assert.Contains(t, out, `"acme"`)
-	assert.Contains(t, out, "✔  API reachable")
-	assert.Contains(t, out, "✔  Config file valid")
+	assert.Contains(t, out, "✓  API reachable")
+	assert.Contains(t, out, "✓  Config file valid")
 
 	_ = err // version check may cause a warning or failure depending on network
 }
@@ -133,7 +133,7 @@ func TestHealth_AuthenticationToken(t *testing.T) {
 	_ = cmd.Execute()
 
 	out := stripANSI(buf.String())
-	assert.Contains(t, out, "✔  Credentials found")
+	assert.Contains(t, out, "✓  Credentials found")
 	assert.Contains(t, out, `"beta"`)
 }
 
@@ -155,7 +155,7 @@ func TestHealth_APIError(t *testing.T) {
 
 	require.Error(t, err)
 	out := stripANSI(buf.String())
-	assert.Contains(t, out, "✔  Credentials found")
+	assert.Contains(t, out, "✓  Credentials found")
 	assert.Contains(t, out, "✗  Organization not accessible")
 	assert.Contains(t, out, "⊘  API reachable")
 }

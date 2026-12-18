@@ -69,7 +69,7 @@ func ciTestConfigWithAuthToken(t *testing.T) *config.Config {
 // nonInteractiveStdin replaces os.Stdin with the read end of a closed pipe so
 // that:
 //   - os.Stdin.Stat() reports a pipe (not a char device), causing
-//     ui.IsInteractive() to return false and skip huh/bubbletea prompts
+//     ui.IsInteractive() to return false and skip prompts
 //   - resolveOrg's TTY check likewise sees no char device and skips the
 //     interactive org picker
 //   - any direct reads from stdin get an immediate EOF
@@ -120,8 +120,10 @@ func captureOutput(t *testing.T, fn func()) string {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	old := os.Stdout
-	os.Stdout = w
+	oldOut, oldErr := os.Stdout, os.Stderr
+	// stderr is the pipe too, so no spinner starts and the output is the
+	// same whether or not the tests run in a terminal.
+	os.Stdout, os.Stderr = w, w
 	// UI status helpers (Success, Step, Warn, ...) write through the
 	// logging output router so they coordinate with TUI spinners. Point
 	// it at the same pipe so the captured output matches what users see.
@@ -130,7 +132,7 @@ func captureOutput(t *testing.T, fn func()) string {
 	fn()
 
 	restore()
-	os.Stdout = old
+	os.Stdout, os.Stderr = oldOut, oldErr
 	_ = w.Close()
 
 	var buf bytes.Buffer
@@ -238,9 +240,9 @@ func TestCISetup_PipelineNoAPIKey(t *testing.T) {
 
 	require.Error(t, execErr)
 	assert.Contains(t, execErr.Error(), "INFRACOST_API_KEY")
-	assert.Contains(t, output, "✔  Git repository      acme-corp/platform-infra")
-	assert.Contains(t, output, "✔  CI platform         GitHub Actions")
-	assert.Contains(t, output, "✔  Infracost org       acme-corp")
+	assert.Contains(t, output, "✓  Git repository      acme-corp/platform-infra")
+	assert.Contains(t, output, "✓  CI platform         GitHub Actions")
+	assert.Contains(t, output, "✓  Infracost org       acme-corp")
 	assert.Contains(t, output, "✗  Infracost API key   not found")
 	assert.Contains(t, output, "To get an API key, visit your organization's CLI tokens page:")
 	assert.Contains(t, output, "https://dashboard.infracost.io/org/acme-corp/settings/cli-tokens")
@@ -271,8 +273,8 @@ func TestCISetup_PipelineGitLab(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  CI platform         GitLab CI")
-	assert.Contains(t, output, "✔  Created .gitlab-ci.yml")
+	assert.Contains(t, output, "✓  CI platform         GitLab CI")
+	assert.Contains(t, output, "✓  Created .gitlab-ci.yml")
 	assert.Contains(t, output, "GITLAB_TOKEN")
 	assert.Contains(t, output, "CI_JOB_TOKEN cannot post notes")
 	assert.Contains(t, output, "  git add .gitlab-ci.yml")
@@ -310,7 +312,7 @@ func TestCISetup_PipelineJenkinsIsNeverWritten(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  CI platform         Jenkins")
+	assert.Contains(t, output, "✓  CI platform         Jenkins")
 	assert.Contains(t, output, "https://www.infracost.io/docs/integrations/jenkins/")
 
 	content, err := os.ReadFile(jenkinsfile)
@@ -343,7 +345,7 @@ func TestCISetup_DeprecatedCIPipelineFlag(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  CI platform         GitLab CI")
+	assert.Contains(t, output, "✓  CI platform         GitLab CI")
 }
 
 // Bitbucket has no app integration, so plain `ci setup` goes to pipeline mode
@@ -371,7 +373,7 @@ func TestCISetup_BitbucketSkipsTheAppPitch(t *testing.T) {
 
 	require.NoError(t, execErr)
 	assert.Contains(t, output, "!  bitbucket.org has no Infracost app integration — setting up a CI pipeline instead.")
-	assert.Contains(t, output, "✔  CI platform         Bitbucket Pipelines")
+	assert.Contains(t, output, "✓  CI platform         Bitbucket Pipelines")
 	assert.NotContains(t, output, "The recommended way to set up Infracost is the app integration.")
 }
 
@@ -400,7 +402,7 @@ func TestCISetup_PlatformFlagImpliesPipeline(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  CI platform         GitLab CI")
+	assert.Contains(t, output, "✓  CI platform         GitLab CI")
 	assert.NotContains(t, output, "The recommended way to set up Infracost is the app integration.")
 	assert.NoDirExists(t, filepath.Join(dir, ".github"))
 }
@@ -433,7 +435,7 @@ func TestCISetup_PipelineWithoutYesNeedsConfirmation(t *testing.T) {
 	require.Error(t, execErr)
 	assert.Contains(t, execErr.Error(), "cannot confirm in a non-interactive terminal")
 	assert.Contains(t, output, "→  Create   .github/workflows/infracost-diff.yml")
-	assert.NotContains(t, output, "✔  Created")
+	assert.NotContains(t, output, "✓  Created")
 	assert.NoDirExists(t, filepath.Join(dir, ".github", "workflows"))
 }
 
@@ -465,15 +467,15 @@ func TestCISetup_PipelineSuccess(t *testing.T) {
 
 	want := `
 Scanning repository
-  ✔  Git repository      acme-corp/platform-infra
-  ✔  CI platform         GitHub Actions
-  ✔  Infracost org       acme-corp
+  ✓  Git repository      acme-corp/platform-infra
+  ✓  CI platform         GitHub Actions
+  ✓  Infracost org       acme-corp
 
 This will:
   →  Create   .github/workflows/infracost-diff.yml
   →  Create   .github/workflows/infracost-scan.yml
-  ✔  Created .github/workflows/infracost-diff.yml
-  ✔  Created .github/workflows/infracost-scan.yml
+  ✓  Created .github/workflows/infracost-diff.yml
+  ✓  Created .github/workflows/infracost-scan.yml
 
 Remaining manual steps:
 Set the API key as a GitHub secret:
@@ -544,7 +546,7 @@ Done. Push this commit to see Infracost on your next PR:
 		execErr = cmd.Execute()
 	})
 	require.NoError(t, execErr)
-	assert.Contains(t, rerun, "✔  Unchanged .github/workflows/infracost-diff.yml")
+	assert.Contains(t, rerun, "✓  Unchanged .github/workflows/infracost-diff.yml")
 	assert.Contains(t, rerun, "Done. Your CI config is already up to date.")
 
 	after, err := os.Stat(filepath.Join(dir, ".github", "workflows", "infracost-diff.yml"))
@@ -573,9 +575,9 @@ func TestCISetup_PipelineSetsTheSecret(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  Infracost API key   ready (from INFRACOST_API_KEY)")
+	assert.Contains(t, output, "✓  Infracost API key   ready (from INFRACOST_API_KEY)")
 	assert.Contains(t, output, "→  Set      INFRACOST_API_KEY secret on acme-corp/platform-infra")
-	assert.Contains(t, output, "✔  Set INFRACOST_API_KEY secret")
+	assert.Contains(t, output, "✓  Set INFRACOST_API_KEY secret")
 	assert.NotContains(t, output, "Remaining manual steps:")
 	assert.Contains(t, output, "Setup complete.")
 
@@ -637,8 +639,8 @@ func TestCISetup_SelfHostedGitHubSkipsTheAppPitch(t *testing.T) {
 	// No gh and no API key still configures the repository.
 	require.NoError(t, execErr)
 	assert.Contains(t, output, "!  github.acme.com has no Infracost app integration — setting up a CI pipeline instead.")
-	assert.Contains(t, output, "✔  CI platform         GitHub Actions")
-	assert.Contains(t, output, "✔  Created .github/workflows/infracost-diff.yml")
+	assert.Contains(t, output, "✓  CI platform         GitHub Actions")
+	assert.Contains(t, output, "✓  Created .github/workflows/infracost-diff.yml")
 	assert.NotContains(t, output, "The recommended way to set up Infracost is the app integration.")
 	// The manual secret step keeps the self-hosted host.
 	assert.Contains(t, output, "--repo github.acme.com/acme-corp/platform-infra")
@@ -674,8 +676,8 @@ func TestCISetup_PipelineMigratesCompositeActions(t *testing.T) {
 	})
 	require.NoError(t, execErr)
 
-	assert.Contains(t, output, "✔  Updated .github/workflows/infracost-diff.yml")
-	assert.Contains(t, output, "✔  Updated .github/workflows/infracost-scan.yml")
+	assert.Contains(t, output, "✓  Updated .github/workflows/infracost-diff.yml")
+	assert.Contains(t, output, "✓  Updated .github/workflows/infracost-scan.yml")
 
 	entries, err := os.ReadDir(workflowDir)
 	require.NoError(t, err)
@@ -733,8 +735,8 @@ func TestCISetup_PipelineExistingWorkflows(t *testing.T) {
 	require.NoError(t, execErr)
 
 	// --yes should silently overwrite existing workflows.
-	assert.Contains(t, output, "✔  Updated .github/workflows/infracost-diff.yml")
-	assert.Contains(t, output, "✔  Created .github/workflows/infracost-scan.yml")
+	assert.Contains(t, output, "✓  Updated .github/workflows/infracost-diff.yml")
+	assert.Contains(t, output, "✓  Created .github/workflows/infracost-scan.yml")
 
 	// Verify the old content was replaced.
 	content, err := os.ReadFile(filepath.Join(workflowDir, "infracost-diff.yml"))
@@ -780,7 +782,7 @@ func TestCISetup_PipelineMultipleOrgs(t *testing.T) {
 	assert.Contains(t, execErr.Error(), "beta-inc")
 	assert.Contains(t, execErr.Error(), "--org")
 
-	assert.Contains(t, output, "✔  Git repository      acme-corp/platform-infra")
+	assert.Contains(t, output, "✓  Git repository      acme-corp/platform-infra")
 	assert.NotContains(t, output, "Infracost API key")
 }
 
@@ -812,10 +814,10 @@ func TestCISetup_AppAlreadyConnected(t *testing.T) {
 
 	want := `
 Scanning repository
-  ✔  Git repository      acme-corp/platform-infra
-  ✔  VCS provider        GitHub
-  ✔  Infracost org       acme-corp
-  ✔  App integration already connected
+  ✓  Git repository      acme-corp/platform-infra
+  ✓  VCS provider        GitHub
+  ✓  Infracost org       acme-corp
+  ✓  App integration already connected
 
 This repository is already sending PR cost estimates.
 To manage settings, visit:
@@ -858,8 +860,8 @@ func TestCISetup_PipelineHTTPS(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  Git repository      acme-corp/platform-infra")
-	assert.Contains(t, output, "✔  Created .github/workflows/infracost-diff.yml")
+	assert.Contains(t, output, "✓  Git repository      acme-corp/platform-infra")
+	assert.Contains(t, output, "✓  Created .github/workflows/infracost-diff.yml")
 }
 
 // Being handed a dashboard URL to click is not a finished setup, so the
@@ -921,8 +923,8 @@ func TestCISetup_AzureReposRemote(t *testing.T) {
 
 	require.NoError(t, execErr)
 	assert.True(t, cmds.CISetupAvailable())
-	assert.Contains(t, output, "✔  Git repository      acme-corp/platform/infra")
-	assert.Contains(t, output, "✔  VCS provider        Azure DevOps")
+	assert.Contains(t, output, "✓  Git repository      acme-corp/platform/infra")
+	assert.Contains(t, output, "✓  VCS provider        Azure DevOps")
 }
 
 // Azure Repos gets a file it did not have, with a trigger outside the managed
@@ -949,9 +951,9 @@ func TestCISetup_PipelineAzureCreatesFile(t *testing.T) {
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  Git repository      acme-corp/platform/infra")
-	assert.Contains(t, output, "✔  CI platform         Azure Pipelines")
-	assert.Contains(t, output, "✔  Created azure-pipelines.yml")
+	assert.Contains(t, output, "✓  Git repository      acme-corp/platform/infra")
+	assert.Contains(t, output, "✓  CI platform         Azure Pipelines")
+	assert.Contains(t, output, "✓  Created azure-pipelines.yml")
 	// Azure Repos comments with the build identity, not a token the user makes.
 	assert.Contains(t, output, "set Contribute to pull requests to Allow")
 	assert.Contains(t, output, "Azure Repos ignores a pr: trigger")
@@ -1001,8 +1003,8 @@ pipelines:
 	})
 
 	require.NoError(t, execErr)
-	assert.Contains(t, output, "✔  CI platform         Bitbucket Pipelines")
-	assert.Contains(t, output, "✔  Updated bitbucket-pipelines.yml")
+	assert.Contains(t, output, "✓  CI platform         Bitbucket Pipelines")
+	assert.Contains(t, output, "✓  Updated bitbucket-pipelines.yml")
 	assert.Contains(t, output, "BITBUCKET_TOKEN")
 
 	content := requireYAMLFile(t, filepath.Join(dir, "bitbucket-pipelines.yml"))
@@ -1066,7 +1068,7 @@ func TestCISetup_PipelineNeverEmitsTokens(t *testing.T) {
 	require.NoError(t, execErr)
 
 	// The remote's credential is dropped, so the host resolves and is printed clean.
-	assert.Contains(t, output, "✔  CI platform         GitHub Actions")
+	assert.Contains(t, output, "✓  CI platform         GitHub Actions")
 	assert.NotContains(t, output, remoteToken)
 	assert.NotContains(t, output, apiKey)
 
@@ -1113,9 +1115,9 @@ func TestCISetup_PipelineGenericPlatform(t *testing.T) {
 
 	want := `
 Scanning repository
-  ✔  Git repository      acme-corp/platform-infra
-  ✔  CI platform         Generic CI/CD
-  ✔  Infracost org       acme-corp
+  ✓  Git repository      acme-corp/platform-infra
+  ✓  CI platform         Generic CI/CD
+  ✓  Infracost org       acme-corp
 
 Infracost has a Generic CI/CD recipe to follow by hand:
 
@@ -1179,8 +1181,8 @@ infracost:merge-request-checks:
 
 	assert.Contains(t, output, "→  Update   .gitlab-ci.yml")
 	assert.Contains(t, output, "→  Replace  infracost:merge-request-checks (line 9)")
-	assert.Contains(t, output, "✔  Updated .gitlab-ci.yml")
-	assert.Contains(t, output, "✔  Replaced infracost:merge-request-checks")
+	assert.Contains(t, output, "✓  Updated .gitlab-ci.yml")
+	assert.Contains(t, output, "✓  Replaced infracost:merge-request-checks")
 	assert.Contains(t, output, "The replaced job scanned $TF_ROOT")
 	assert.Contains(t, output, `git commit -m "chore: upgrade Infracost CI integration"`)
 

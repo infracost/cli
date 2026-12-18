@@ -96,44 +96,46 @@ func Update(ctx context.Context) error {
 
 	latestVersion, _ := semver.NewVersion(info.Latest)
 
-	// A single spinner spans the whole update: it starts as "Updating … → …"
-	// and resolves to "Updated to v…" on success. The action must not print to
-	// stdout/stderr directly while the spinner owns the terminal — a raw write
-	// desyncs bubbletea's line accounting, leaving orphaned spinner frames and
-	// swallowing the message. (The sudo-elevation path handles this by pausing
-	// the spinner around the prompt.)
-	spinnerTitle := fmt.Sprintf("Updating %s → v%s...", version.Version, latestVersion)
-	doneTitle := fmt.Sprintf("Updated to v%s.", latestVersion)
+	// The spinner covers the download only: replacing the binary may run sudo,
+	// whose password prompt needs the terminal.
+	var binary []byte
+	if err := ui.RunWithSpinnerErr(ctx, fmt.Sprintf("Downloading v%s...", latestVersion), "", func(ctx context.Context) error {
+		var err error
+		binary, err = downloadBinary(ctx, info.Latest)
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := replaceBinary(binary); err != nil {
+		return fmt.Errorf("failed to replace binary: %w", err)
+	}
+	ui.Successf("Updated to v%s.", latestVersion)
+	return nil
+}
 
-	return ui.RunWithSpinnerErr(ctx, spinnerTitle, doneTitle, func(ctx context.Context) error {
-		assetName := expectedAssetName()
-		assetURL := cliArtifactURL(info.Latest, assetName)
+// downloadBinary fetches and verifies the release asset for this platform and
+// returns the CLI binary inside it.
+func downloadBinary(ctx context.Context, latest string) ([]byte, error) {
+	assetName := expectedAssetName()
+	assetURL := cliArtifactURL(latest, assetName)
 
-		assetSHA, err := fetchCLISHA256(ctx, info.Latest, assetName)
-		if err != nil {
-			return err
+	assetSHA, err := fetchCLISHA256(ctx, latest, assetName)
+	if err != nil {
+		return nil, err
+	}
+
+	assetData, err := downloadAndVerifyCLIAsset(ctx, assetURL, assetSHA)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, binaryName := range getBinaryNames() {
+		if binaryData, err := extractBinary(assetName, assetData, binaryName); err == nil {
+			return binaryData, nil
 		}
+	}
 
-		assetData, err := downloadAndVerifyCLIAsset(ctx, assetURL, assetSHA)
-		if err != nil {
-			return err
-		}
-
-		for _, binaryName := range getBinaryNames() {
-			binaryData, err := extractBinary(assetName, assetData, binaryName)
-			if err != nil {
-				continue
-			}
-
-			if err := replaceBinary(binaryData); err != nil {
-				return fmt.Errorf("failed to replace binary: %w", err)
-			}
-
-			return nil
-		}
-
-		return fmt.Errorf("no suitable binary found in asset %q", assetName)
-	})
+	return nil, fmt.Errorf("no suitable binary found in asset %q", assetName)
 }
 
 func getBinaryNames() []string {
@@ -357,22 +359,16 @@ var copyBinaryWithCommand = func(srcPath, dstPath string, mode os.FileMode) erro
 	trap - EXIT`
 	args := []string{"sh", "-c", script, "sh", filepath.Dir(dstPath), srcPath, fmt.Sprintf("%o", mode), dstPath}
 
-	// sudo writes its password prompt to the terminal and reads the password back
-	// from it, so pause any active spinner for the whole exec - otherwise the notice
-	// and prompt get painted over by the spinner's redraws. WithSpinnerPaused is a
-	// no-op when no spinner is running (e.g. non-TTY / piped output).
-	return ui.WithSpinnerPaused(func() error {
-		// Leading newline separates the notice from whatever preceded it (the paused
-		// spinner line, or prior output) so the password prompt stands on its own.
-		fmt.Fprintf(os.Stderr, "\nUpdating %s requires elevated permissions; you may be prompted for your password.\n", dstPath)
+	// Leading newline separates the notice from whatever preceded it, so the
+	// password prompt stands on its own.
+	fmt.Fprintf(os.Stderr, "\nUpdating %s requires elevated permissions; you may be prompted for your password.\n", dstPath)
 
-		cmd := exec.Command("sudo", args...) //nolint:gosec // paths are local filesystem paths for the running binary and downloaded update
-		cmd.Stdin = os.Stdin
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("copying updated binary with sudo: %w", err)
-		}
-		return nil
-	})
+	cmd := exec.Command("sudo", args...) //nolint:gosec // paths are local filesystem paths for the running binary and downloaded update
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("copying updated binary with sudo: %w", err)
+	}
+	return nil
 }

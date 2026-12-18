@@ -8,13 +8,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/api"
 	"github.com/infracost/cli/internal/api/dashboard"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/ui"
 	"github.com/infracost/cli/pkg/auth"
 	"github.com/infracost/cli/pkg/logging"
+	"github.com/infracost/cliux/prompt"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 )
@@ -64,7 +64,7 @@ func orgCreate(cfg *config.Config) *cobra.Command {
 				}
 				name, err = promptForOrgName("")
 				if err != nil {
-					if errors.Is(err, huh.ErrUserAborted) {
+					if errors.Is(err, prompt.ErrCancelled) {
 						return nil
 					}
 					return err
@@ -84,21 +84,19 @@ func orgCreate(cfg *config.Config) *cobra.Command {
 
 // promptForOrgName asks the user for an organization name. The optional
 // suggestion is offered as the default; the user can accept it or type
-// their own. Empty input re-prompts via huh's validator.
+// their own. Empty input re-prompts.
 func promptForOrgName(suggestion string) (string, error) {
-	name := suggestion
-	err := huh.NewInput().
-		Title("What should we call your organization?").
-		Description("This is shown to your teammates and in the dashboard.").
-		Value(&name).
-		Validate(func(s string) error {
+	name, err := prompt.Input{
+		Title:  "What should we call your organization?",
+		Detail: "This is shown to your teammates and in the dashboard.",
+		Value:  suggestion,
+		Validate: func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return fmt.Errorf("name cannot be empty")
 			}
 			return nil
-		}).
-		WithTheme(ui.BrandTheme()).
-		Run()
+		},
+	}.Run(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -153,12 +151,12 @@ func orgList(cfg *config.Config) *cobra.Command {
 				var marker string
 				var suffix string
 				if strings.EqualFold(org.Slug, currentSlug) {
-					marker = "  " + ui.Positive("✔") + "  "
+					marker = "  " + ui.Positive("✓") + "  "
 					if source == orgSourceRepo {
 						suffix = "  " + ui.Muted("← set for this repo")
 					}
 				} else {
-					marker = "     " // align with "  ✔  "
+					marker = "     " // align with "  ✓  "
 				}
 				slug := ui.Accent(fmt.Sprintf("%-20s", org.Slug))
 				role := ui.Muted(fmt.Sprintf("(%s)", orgRole(org)))
@@ -206,7 +204,7 @@ func orgSwitch(cfg *config.Config) *cobra.Command {
 				}
 				slug, err = pickOrg(uc.Organizations, cfg, uc.SelectedOrgID, defaultPickOrgTitle)
 				if err != nil {
-					if errors.Is(err, huh.ErrUserAborted) {
+					if errors.Is(err, prompt.ErrCancelled) {
 						return nil
 					}
 					return err
@@ -342,28 +340,19 @@ func currentOrgSlug(cfg *config.Config, orgs []auth.CachedOrganization, selected
 func pickOrg(orgs []auth.CachedOrganization, cfg *config.Config, selectedOrgID string, title string) (string, error) {
 	currentSlug, _, _ := currentOrgSlug(cfg, orgs, selectedOrgID)
 
-	options := make([]huh.Option[string], len(orgs))
+	options := make([]prompt.Option[string], len(orgs))
 	for i, org := range orgs {
-		label := fmt.Sprintf("%-20s (%s)", org.Slug, orgRole(org))
-		options[i] = huh.NewOption(label, org.Slug)
+		options[i] = prompt.Option[string]{Label: org.Slug, Detail: orgRole(org), Value: org.Slug}
 	}
 
-	// Pre-select the current org if there is one.
-	var selected string
-	if idx := slices.IndexFunc(orgs, func(o auth.CachedOrganization) bool {
+	// Start on the current org if there is one.
+	current := max(0, slices.IndexFunc(orgs, func(o auth.CachedOrganization) bool {
 		return strings.EqualFold(o.Slug, currentSlug)
-	}); idx >= 0 {
-		selected = orgs[idx].Slug
-	}
+	}))
 
-	err := huh.NewSelect[string]().
-		Title(title).
-		Options(options...).
-		Value(&selected).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	selected, err := prompt.Select[string]{Title: title, Options: options, Selected: current}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return "", err
 		}
 		return "", fmt.Errorf("selecting organization: %w", err)

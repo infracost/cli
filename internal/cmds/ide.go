@@ -2,6 +2,7 @@ package cmds
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,10 +11,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/ui"
 	"github.com/infracost/cli/pkg/auth/browser"
+	"github.com/infracost/cliux/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -266,23 +267,17 @@ func RunIDESetup(skippable bool) (string, error) {
 		}
 	}
 
-	options := make([]huh.Option[int], len(enabledIDEs))
+	options := make([]prompt.Option[int], len(enabledIDEs))
 	for i, ide := range enabledIDEs {
-		options[i] = huh.NewOption(ide.name, i)
+		options[i] = prompt.Option[int]{Label: ide.name, Value: i}
 	}
 	if skippable {
-		options = append(options, huh.NewOption("Skip", -1))
+		options = append(options, prompt.Option[int]{Label: "Skip", Value: -1})
 	}
 
-	var selected int
-	err := huh.NewSelect[int]().
-		Title("Which IDE do you use?").
-		Options(options...).
-		Value(&selected).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	selected, err := prompt.Select[int]{Title: "Which IDE do you use?", Options: options}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return "", nil
 		}
 		return "", fmt.Errorf("selecting IDE: %w", err)

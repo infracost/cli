@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
 	"github.com/infracost/cli/internal/config"
 	"github.com/infracost/cli/internal/ui"
 	"github.com/infracost/cli/pkg/auth/browser"
+	"github.com/infracost/cliux/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -861,7 +861,7 @@ func agentStatus(cfg *config.Config) *cobra.Command {
 				if s.Stale {
 					_, _ = fmt.Fprintf(w, "  %s  %s — %s (latest %s)\n", ui.Caution("!"), s.Name, s.Installed, ui.Bold(s.Latest))
 				} else {
-					_, _ = fmt.Fprintf(w, "  %s  %s — %s (up to date)\n", ui.Positive("✔"), s.Name, s.Installed)
+					_, _ = fmt.Fprintf(w, "  %s  %s — %s (up to date)\n", ui.Positive("✓"), s.Name, s.Installed)
 				}
 			}
 			if len(stale) > 0 {
@@ -984,23 +984,17 @@ func selectAgent(title string, skippable bool) (*agent, error) {
 		}
 	}
 
-	options := make([]huh.Option[int], len(enabledAgents))
+	options := make([]prompt.Option[int], len(enabledAgents))
 	for i, a := range enabledAgents {
-		options[i] = huh.NewOption(a.name, i)
+		options[i] = prompt.Option[int]{Label: a.name, Value: i}
 	}
 	if skippable {
-		options = append(options, huh.NewOption("Skip", -1))
+		options = append(options, prompt.Option[int]{Label: "Skip", Value: -1})
 	}
 
-	var selected int
-	err := huh.NewSelect[int]().
-		Title(title).
-		Options(options...).
-		Value(&selected).
-		WithTheme(ui.BrandTheme()).
-		Run()
+	selected, err := prompt.Select[int]{Title: title, Options: options}.Run(context.Background())
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+		if errors.Is(err, prompt.ErrCancelled) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("selecting agent: %w", err)

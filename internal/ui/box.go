@@ -235,7 +235,7 @@ func terminalWidth() int {
 }
 
 // InstructionsCard renders content inside a bordered card titled with
-// "title". The card is left-indented to align with the "  ✔  " /
+// "title". The card is left-indented to align with the "  ✓  " /
 // "  →  " checklist text and right-padded a few cells from the terminal
 // edge. The title sits in the top border, e.g.:
 //
@@ -250,7 +250,7 @@ func terminalWidth() int {
 func InstructionsCard(title, content string) string {
 	const (
 		// Aligns the left border with the column where checklist text
-		// starts after "  ✔  " / "  →  " (2 spaces + glyph + 2 spaces).
+		// starts after "  ✓  " / "  →  " (2 spaces + glyph + 2 spaces).
 		instructionLeftIndent = 5
 		// Inset from the terminal's right edge so the box doesn't kiss it.
 		instructionRightInset = 3

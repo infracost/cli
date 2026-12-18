@@ -25,7 +25,7 @@ const (
 )
 
 // Inline icon dimensions in terminal cells. One row keeps the icon on
-// the same line as the option label so huh's selection list stays
+// the same line as the option label so a selection list stays
 // single-line per option. Two columns is wide enough for brand marks
 // to remain recognizable next to text.
 const (
@@ -38,7 +38,7 @@ var (
 	iconCap  iconProtocol
 
 	// iconCache holds the pre-rendered escape string per slug so we don't
-	// re-encode the PNG on every huh redraw. Bubbletea repaints on every
+	// re-encode the PNG on every redraw. A prompt repaints on every
 	// keystroke, and image escapes carry the full base64 payload — caching
 	// matters for both speed and bytes-on-the-wire (especially over SSH).
 	iconCache   = make(map[string]string)

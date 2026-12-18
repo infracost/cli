@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/huh"
 	analytics "github.com/infracost/analytics-go"
 	"github.com/infracost/cli/internal/api/events"
 	"github.com/infracost/cli/internal/api/events/eventstest"
 	"github.com/infracost/cli/internal/config"
+	"github.com/infracost/cliux/prompt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,7 +122,7 @@ func TestCISetupErrorKind(t *testing.T) {
 		{name: "org not found", err: fmt.Errorf("%w: %q", errCIOrgNotFound, "acme"), want: "org-not-found"},
 		{name: "api key missing", err: fmt.Errorf("KEY: %w", errCIAPIKeyMissing), want: "api-key-missing"},
 		{name: "not interactive", err: fmt.Errorf("cannot confirm: %w", errCINotInteractive), want: "not-interactive"},
-		{name: "user aborted", err: fmt.Errorf("prompt: %w", huh.ErrUserAborted), want: "aborted"},
+		{name: "user aborted", err: fmt.Errorf("prompt: %w", prompt.ErrCancelled), want: "aborted"},
 		{name: "canceled", err: context.Canceled, want: "canceled"},
 		{name: "deadline", err: fmt.Errorf("calling api: %w", context.DeadlineExceeded), want: "canceled"},
 		{name: "permission denied", err: fmt.Errorf("writing /home/me/acme/ci.yml: %w", os.ErrPermission), want: "permission-denied"},
@@ -150,7 +150,7 @@ func TestCISetupErrorKindsAreInCatalog(t *testing.T) {
 	testCases := []error{
 		errCIPlatformNotSelected, errCIPlatformUnknown, errCINotGitRepo, errCINoGitRemote,
 		errCIRemoteURLUnparsed, errCINoOrganizations, errCIOrgNotFound, errCIAPIKeyMissing,
-		errCINotInteractive, huh.ErrUserAborted, context.Canceled, os.ErrPermission,
+		errCINotInteractive, prompt.ErrCancelled, context.Canceled, os.ErrPermission,
 		os.ErrNotExist, os.ErrExist, &net.DNSError{}, errors.New("unclassified"),
 	}
 

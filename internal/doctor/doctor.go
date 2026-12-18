@@ -189,7 +189,7 @@ func RunFixes(ctx context.Context, w io.Writer, categories []Category, report *R
 			if err := check.Fix(ctx); err != nil {
 				_, _ = fmt.Fprintf(w, "  %s  Failed to fix %s: %s\n", ui.Danger("✗"), check.Name, err)
 			} else {
-				_, _ = fmt.Fprintf(w, "  %s  Fixed: %s\n", ui.Positive("✔"), check.Name)
+				_, _ = fmt.Fprintf(w, "  %s  Fixed: %s\n", ui.Positive("✓"), check.Name)
 			}
 		}
 	}
@@ -201,7 +201,7 @@ func RunFixes(ctx context.Context, w io.Writer, categories []Category, report *R
 func statusIcon(s Status) string {
 	switch s {
 	case StatusPass:
-		return ui.Positive("✔")
+		return ui.Positive("✓")
 	case StatusWarning:
 		return ui.Caution("!")
 	case StatusFail:
@@ -239,7 +239,7 @@ func Render(w io.Writer, report *Report, ver string, verbose bool, fix bool) {
 	_, _ = fmt.Fprintln(w)
 	var parts []string
 	if n := report.Passed(); n > 0 {
-		parts = append(parts, fmt.Sprintf("%s  %d passed", ui.Positive("✔"), n))
+		parts = append(parts, fmt.Sprintf("%s  %d passed", ui.Positive("✓"), n))
 	}
 	if n := report.Warnings(); n > 0 {
 		parts = append(parts, fmt.Sprintf("%s  %d warning", ui.Caution("!"), n))
